@@ -62,7 +62,7 @@ const LENGTH = new Set(['total', 'carry', 'run', 'sideTotal', 'side', 'height'])
 const SIGNED = new Set(['launchDir', 'spinAxis', 'path', 'face', 'faceToPath', 'sideTotal', 'side']);
 const M_TO_YD = 1.09361;
 
-export function isRangeXText(text) { return /BALL SPEED/i.test(text) && /CARRY/i.test(text) && /CLUB PATH|SMASH FAC/i.test(text); }
+export function isRangeXText(text) { return /BALL SPEED/.test(text) && /SMASH FAC\./.test(text) && /CARRY/.test(text) && !/\t|,.*,/.test(String(text).split(/\r?\n/)[0]); }
 
 export function parseRangeX(text, club = '') {
   const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
