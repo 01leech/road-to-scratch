@@ -10,10 +10,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { parseRangeX, toCSV, normClub, dayKey } from '../js/imports.js';
 
+// The private data repository, when it is checked out next to this one.
+const DATA = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'road-to-scratch-data');
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
 const club = opt('--club', ''), date = opt('--date', dayKey(Date.now()));
-const log = path.resolve(opt('--log', process.env.RANGEX_LOG || path.join(process.env.HOME, 'rangex', 'shots.json')));
+const log = path.resolve(opt('--log', process.env.RANGEX_LOG || (fs.existsSync(DATA) ? path.join(DATA, 'rangex', 'shots.json') : path.join(process.env.HOME, 'rangex', 'shots.json'))));
 const csvOnly = args.includes('--csv'); const links = args.filter(a => /^https?:\/\//.test(a));
 
 const shots = fs.existsSync(log) ? JSON.parse(fs.readFileSync(log, 'utf8')) : [];
