@@ -85,11 +85,9 @@ export async function estimateFps(v) {
   return Math.round(fps) || 30;
 }
 
-// Seek and wait for the frame. A seek that never reports back (it happens on some phones) gives up after 4 s
-// rather than stalling the whole analysis.
 // Seek and wait for the frame; resolves true, or false if the seek never reported back (it happens on some
 // phones: give up after 4 s rather than stall the whole analysis).
-const seek = (v, t) => new Promise(res => {
+export const seek = (v, t) => new Promise(res => {
   let timer;
   const done = ok => { clearTimeout(timer); v.removeEventListener('seeked', onSeek); res(ok); };
   const onSeek = () => done(true);

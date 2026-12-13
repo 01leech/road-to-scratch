@@ -64,16 +64,38 @@ function elbow(sh, hand, dirSign, len = ARM) {
   const d = Math.hypot(dx, dy) || 1, h = Math.sqrt(Math.max(0, (len / 2) ** 2 - (d / 2) ** 2));
   return [mx - dy / d * h * dirSign, my + dx / d * h * dirSign];
 }
-// club angle (screen degrees, 0 = right, 90 = down) by hand angle, keyframed from real swings
-const CLUB = {
-  dtl: { back: [[0, 61], [45, 10], [90, -90], [120, -60], [150, -15]], fwd: [[0, 61], [45, 110], [90, 200], [150, 160]] },
-  fo: { back: [[0, 82], [45, 170], [90, 260], [150, 350]], fwd: [[0, 82], [45, 10], [90, -80], [150, -170]] },
+// Hands and clubhead through the ten checkpoints of a real swing (P1 address, P2 shaft parallel, P3 lead arm
+// parallel, P4 top, P5 lead arm parallel down, P6 shaft parallel down, P7 impact, P8 shaft parallel through,
+// P9 trail arm parallel, P10 finish), traced from tour swings and scaled to this figure. The downswing has its
+// own path (hands drop inside and the club shallows), so it doesn't retrace the backswing.
+// Each key: [hand x, hand y, clubhead x, clubhead y].
+const KEYS = {
+  dtl: {
+    back: [[0, [390, 580, 482, 746]], [0.33, [376, 548, 352, 592]], [0.62, [355, 420, 288, 248]], [1, [322, 222, 440, 238]]],
+    down: [[0, [322, 222, 440, 238]], [0.45, [318, 440, 236, 318]], [0.75, [332, 532, 270, 500]], [1, [402, 590, 472, 744]]],
+    follow: [[0, [402, 590, 472, 744]], [0.35, [372, 536, 452, 492]], [0.65, [345, 395, 302, 222]], [1, [332, 252, 214, 336]]],
+  },
+  fo: {
+    back: [[0, [400, 580, 428, 752]], [0.33, [332, 560, 150, 552]], [0.62, [292, 420, 272, 236]], [1, [300, 254, 478, 252]]],
+    down: [[0, [300, 254, 478, 252]], [0.45, [298, 420, 250, 248]], [0.75, [345, 540, 172, 520]], [1, [420, 585, 432, 752]]],
+    follow: [[0, [420, 585, 432, 752]], [0.35, [482, 556, 620, 548]], [0.65, [512, 412, 534, 232]], [1, [472, 268, 332, 332]]],
+  },
 };
-const CLUBLEN = { dtl: [[0, 1], [45, 0.55], [90, 0.9], [150, 1]], fo: [[0, 1], [45, 1], [90, 0.95], [150, 0.8]] };
-function interp(tab, x) {
-  if (x <= tab[0][0]) return tab[0][1];
-  for (let i = 1; i < tab.length; i++) if (x <= tab[i][0]) { const [x0, y0] = tab[i - 1], [x1, y1] = tab[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
-  return tab[tab.length - 1][1];
+// Catmull-Rom through the keys, by fraction q of the segment (keys are [q, [values]]).
+function path(keys, q) {
+  q = Math.min(1, Math.max(0, q));
+  let i = 1; while (i < keys.length - 1 && q > keys[i][0]) i++;
+  const [qa, a] = keys[i - 1], [qb, b] = keys[i];
+  const p0 = (keys[i - 2] || keys[i - 1])[1], p3 = (keys[i + 1] || keys[i])[1];
+  const t = (q - qa) / (qb - qa || 1), t2 = t * t, t3 = t2 * t;
+  return a.map((_, k) => 0.5 * ((2 * a[k]) + (-p0[k] + b[k]) * t + (2 * p0[k] - 5 * a[k] + 4 * b[k] - p3[k]) * t2 + (-p0[k] + 3 * a[k] - 3 * b[k] + p3[k]) * t3));
+}
+// Two-bone arm: the elbow on the side given by pick (a function choosing between the two solutions).
+function elbowPick(sh, hand, len, pick) {
+  const mx = (sh[0] + hand[0]) / 2, my = (sh[1] + hand[1]) / 2, dx = hand[0] - sh[0], dy = hand[1] - sh[1];
+  const d = Math.hypot(dx, dy) || 1, h = Math.sqrt(Math.max(0, (len / 2) ** 2 - (d / 2) ** 2));
+  const a = [mx - dy / d * h, my + dx / d * h], b = [mx + dy / d * h, my - dx / d * h];
+  return pick(a, b) ? a : b;
 }
 
 function pose(view, st, P = {}, o = {}) {
@@ -115,19 +137,35 @@ function pose(view, st, P = {}, o = {}) {
   const hip = [base + hipDX, 500 + hipDY];
   const sh = [hip[0] + 200 * Math.sin(s) + shDX, hip[1] - 200 * Math.cos(s)];
   J.hip = hip; J.sh = sh;
-  // hands
-  const TH = (o.top ?? 150);
-  let hx, hy = 580 - 187.6 * (1 - Math.cos(th));
-  if (fo) hx = 400 - 130 * Math.sin(th) + (th >= 0 ? -1 : 1) * 40 * (1 - Math.cos(th));
-  else hx = th >= 0 ? 390 - 150 * Math.sin(th) - 29.5 * (1 - Math.cos(th)) : 390 - 45 * Math.sin(th) - 85 * (1 - Math.cos(th));
+  // hands and clubhead from the checkpoint paths
+  const K = KEYS[view], full = 150;
+  let hc;
+  if (ph === 'address' || ph === 'hinge') hc = K.back[0][1].slice();
+  else if (ph === 'back' || ph === 'top') hc = path(K.back, deg / full);
+  else if (ph === 'down') {
+    const topQ = (o.top ?? 150) / full, from = path(K.back, topQ), dd = st.d;
+    hc = path(K.down, dd);
+    const k = Math.pow(1 - dd, 2); // a shorter backswing: start from where the hands actually are
+    hc = hc.map((v, i) => v + (from[i] - K.down[0][1][i]) * k);
+  } else hc = path(K.follow, (f || 0) * ((o.finish ?? 150) / full));
+  let [hx, hy] = hc;
+  let cx = hc[2] - hc[0], cy = hc[3] - hc[1]; // club vector, hands to head
   hx += hipDX * (fo ? 0.6 : 0.8) + shDX * 0.5; hy += hipDY;
-  if (!fo && ph === 'down') hx += ((P.ott || 0) * 110 - (P.stuck || 0) * 60 - 14) * bump(st.d);
-  if (fo && P.leadArm) { const k = P.leadArm * inBack ** 2 * 0.32; hx = lerp(hx, sh[0] + 40, k); hy = lerp(hy, sh[1] + 30, k); }
+  if (!fo && ph === 'down') { // over the top: hands out toward the ball, club steep; stuck: hands behind, club flat
+    const w = bump(st.d);
+    hx += ((P.ott || 0) * 95 - (P.stuck || 0) * 55) * w; hy += (-(P.ott || 0) * 20 + (P.stuck || 0) * 25) * w;
+    const rot = (-(P.ott || 0) * 30 + (P.stuck || 0) * 24) * w * D2R, c = Math.cos(rot), sn = Math.sin(rot);
+    [cx, cy] = [cx * c - cy * sn, cx * sn + cy * c];
+  }
+  if (fo && P.leadArm) { const k = P.leadArm * inBack ** 2 * 0.32; hx = lerp(hx, sh[0] + 40, k); hy = lerp(hy, sh[1] + 30, k); const r = 30 * P.leadArm * inBack ** 2 * D2R; [cx, cy] = [cx * Math.cos(r) - cy * Math.sin(r), cx * Math.sin(r) + cy * Math.cos(r)]; }
   if (ph === 'hinge') { hx = lerp(330, 390, st.hinge); hy = lerp(560, 580, st.hinge); }
   if (o.arms === 'chest') { hx = sh[0] + (fo ? 0 : 18); hy = sh[1] + 45; }
   J.hand = [hx, hy];
   // shoulders / head
-  if (fo) { J.shL = [sh[0] + 80, sh[1]]; J.shR = [sh[0] - 80, sh[1]]; J.head = [sh[0] + headDX, sh[1] - 62 + headDY]; }
+  if (fo) { // shoulders look narrower as they turn away and back through; lead shoulder works down going back
+    const turn = ph === 'back' || ph === 'top' ? 0.75 * ease(Math.min(1, deg / full)) : ph === 'down' ? 0.75 * (1 - ease(st.d)) * ((o.top ?? 150) / full) : 0.6 * (f || 0);
+    const w = 80 * (1 - 0.55 * turn), tilt = (ph === 'back' || ph === 'top' ? 14 : ph === 'down' ? 14 * (1 - st.d) - 10 * st.d : -10 * (1 - (f || 0))) * turn / 0.75;
+    J.shL = [sh[0] + w, sh[1] + tilt]; J.shR = [sh[0] - w, sh[1] - tilt]; J.head = [sh[0] + headDX, sh[1] - 62 + headDY]; }
   else {
     J.shL = [sh[0] - 10, sh[1]]; J.shR = [sh[0] + 10, sh[1]];
     const hu = P.hunched || 0;
@@ -151,18 +189,19 @@ function pose(view, st, P = {}, o = {}) {
     J.kneeL = [330 + hipDX * 0.3 + squat * 8, 620 + hipDY * 0.5]; J.kneeR = [300 + 30 * (1 - kneeU) + hipDX * 0.3 + squat * 8, 620 + hipDY * 0.5];
     if (f > 0) J.kneeR = [J.kneeR[0] + 22 * f, J.kneeR[1] - 4 * f];
   }
-  // arms (elbows bend toward the ground / away from the body)
-  const leadSh = fo ? J.shL : J.shL, trailSh = fo ? J.shR : J.shR;
-  J.elL = elbow(leadSh, J.hand, fo ? -1 : 1, fo && P.leadArm ? ARM : ARM);
-  J.elR = elbow(trailSh, [J.hand[0] + (fo ? -4 : 5), J.hand[1] + 4], fo ? 1 : 1);
-  // club
-  const tab = CLUB[view], dir = th >= 0 ? tab.back : tab.fwd;
-  let ang = interp(dir, Math.abs(deg));
-  if (!fo && ph === 'down') ang += (-(P.ott || 0) * 28 + (P.stuck || 0) * 22 + 12) * bump(st.d);
-  if (fo && P.leadArm) ang += 30 * P.leadArm * inBack ** 2;
-  const len = 190 * interp(CLUBLEN[view], Math.abs(deg));
-  J.clubAng = ang;
-  J.head2 = [J.hand[0] + len * Math.cos(ang * D2R), J.hand[1] + len * Math.sin(ang * D2R)];
+  // arms. Seen in 2D an arm looks shorter when it points toward or away from the camera, so the elbows don't
+  // absorb distance: the lead arm stays straight through impact and folds only into the finish; the trail arm
+  // folds going back (elbow pointing at the ground at the top), straightens through impact, folds again at the end.
+  const qB = ph === 'back' || ph === 'top' ? ease(Math.min(1, deg / full)) : 0;
+  const trailFold = ph === 'back' || ph === 'top' ? qB : ph === 'down' ? Math.pow(1 - st.d, 1.6) * ((o.top ?? 150) / full) : ph === 'follow' || ph === 'finish' || ph === 'return' ? Math.max(0, ((f || 0) - 0.55) / 0.45) * 0.8 : 0;
+  const leadFold = ph === 'follow' || ph === 'finish' || ph === 'return' ? Math.pow(f || 0, 2) * 0.9 : 0;
+  const lower = (a2, b2) => a2[1] > b2[1];
+  const bent = (sh0, hand, fold) => { const dd = Math.hypot(hand[0] - sh0[0], hand[1] - sh0[1]); return elbowPick(sh0, hand, dd * (1 + 0.42 * fold) + 2, lower); };
+  J.elL = bent(J.shL, J.hand, leadFold + (fo && P.leadArm ? P.leadArm * inBack ** 2 * 0.8 : 0));
+  J.elR = bent(J.shR, [J.hand[0] + (fo ? -4 : 5), J.hand[1] + 4], trailFold);
+  const len = Math.hypot(cx, cy);
+  J.clubAng = Math.atan2(cy, cx) / D2R;
+  J.head2 = [J.hand[0] + cx, J.hand[1] + cy];
   if (ph === 'hinge' || o.arms === 'chest') J.head2 = null;
   J.spine = spine; J.fo = fo;
   return J;

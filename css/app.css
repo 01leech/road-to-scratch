@@ -133,3 +133,7 @@ textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border-radius:
 .langpick{margin-left:auto}.langpick select{background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:8px;padding:6px 8px;min-height:36px;font:inherit;font-size:14px}
 .langpick option{color:#111}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.shotline{gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap}
+.flight{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}.flight h4{margin:0 0 2px}
+.flightrow{display:flex;align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap}.flightrow>span{width:52px;font-size:13px;font-weight:700;color:var(--muted)}
+.flightrow .seg button{padding:6px 9px;font-size:13px}.flightread{margin:8px 0 0;font-size:14px}

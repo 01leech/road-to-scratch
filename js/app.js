@@ -5,10 +5,12 @@ import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
+import * as shot from './shot.js';
+import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-d';
+export const VERSION = '2026.12.14-e';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -170,7 +172,7 @@ async function run(files) {
     if (!live()) return clearInterval(job.watch);
     if (Date.now() - job.last > 60000 && !/still working/.test(job.text)) { job.text += ' (still working: if nothing changes, press Cancel and try a shorter clip)'; job.showDiag = true; paintJob(); }
   }, 5000);
-  const { openVideo, closeVideo, trackVideo, grabFrame } = await import('./pose.js');
+  const { openVideo, closeVideo, trackVideo, grabFrame, seek } = await import('./pose.js');
   const id = uid();
   const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club: settings.club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
@@ -192,6 +194,16 @@ async function run(files) {
       const key = `${id}:${ci}`;
       liveClips.set(key, files[ci]);
       session.clips.push({ key, name: files[ci].name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
+      if (res.swings.length) { // real shot or practice swing: impact sound and the ball leaving
+        status('Checking which swings hit a ball…');
+        const aud = await shot.audioOf(files[ci]);
+        if (!live()) { closeVideo(v); return; }
+        const hits = aud ? shot.transients(aud.x, aud.rate) : null;
+        const balls = [];
+        for (const sw of res.swings) balls.push(await shot.ballCheck(v, tr.frames, sw, tr.fps, seek).catch(() => ({ found: false, gone: null })));
+        const cls = shot.classify(res.swings, tr.fps, hits, balls);
+        res.swings.forEach((sw, i) => { const b = balls[i]; sw.shot = { ...cls[i], sound: !!aud, ball: b.found ? { x: Math.round(b.x), y: Math.round(b.y), r: +b.r.toFixed(1) } : null }; });
+      }
       for (const sw of res.swings) {
         sw.clip = ci;
         const shots = {};
@@ -216,10 +228,7 @@ async function run(files) {
       return;
     }
     // Session-level summary over all clips' swings
-    const usable = session.swings.filter(s => !s.lowConfidence);
-    const summary = summarize(usable.length ? usable : session.swings);
-    const dx = diagnose(summary, session.view, session.swings);
-    Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length, usableCount: usable.length });
+    rescore(session);
     await store.put('sessions', session);
     sessions.unshift(session);
     busy = null; doneUI(false);
@@ -267,6 +276,17 @@ function fixHTML(id, extra = '') {
   </div>`;
 }
 
+// Averages and diagnosis over the swings that count: tracked with confidence and not practice swings.
+function rescore(session) {
+  const real = session.swings.filter(w => !shot.isPractice(w));
+  const base = real.length ? real : session.swings;
+  const usable = base.filter(w => !w.lowConfidence);
+  const summary = summarize(usable.length ? usable : base);
+  const dx = diagnose(summary, session.view, base);
+  Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length,
+    usableCount: usable.length, practiceCount: session.swings.length - real.length });
+}
+
 async function renderSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
@@ -274,6 +294,8 @@ async function renderSession(id) {
   const prios = applyPractice(priorities(s.faults, stats, s.handed), practiceInsights(rangeSessions, s.handed).boosts);
   const top = prios[0];
   const S = s.summary;
+  const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
+  const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : 'no impact sound and the ball stayed put'))].join('; ');
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
   const kpis = `<div class="kpis">
@@ -301,8 +323,9 @@ async function renderSession(id) {
 
   <section class="card">
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">Watch your swing</h3>
-      <select id="swsel" style="width:auto" aria-label="Choose swing">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}</option>`).join('')}</select></div>
+      <select id="swsel" style="width:auto" aria-label="Choose swing">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}${shot.isPractice(w) ? ' · practice' : ''}</option>`).join('')}</select></div>
     <div id="playerWrap" style="margin-top:12px"></div>
+    <div class="row shotline" id="shotLine"></div>
   </section>
 
   ${best.length ? `<section class="card"><h3>Key positions</h3><div class="strip" id="strip"></div>
@@ -312,7 +335,7 @@ async function renderSession(id) {
   ${kpis}
 
   <details class="card fold" id="numbersFold"><summary><div><h3>Your numbers</h3><span class="muted">${esc(countText)}</span></div></summary>
-    <p class="muted small">Average of ${s.usableCount ?? s.swingCount} swings ± how much they vary${s.usableCount !== undefined && s.usableCount < s.swingCount ? ` (${s.swingCount - s.usableCount} low-confidence swing${s.swingCount - s.usableCount > 1 ? 's' : ''} left out)` : ''}. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
+    <p class="muted small">Average of ${s.usableCount ?? s.swingCount} swings ± how much they vary${lowN ? ` (${lowN} low-confidence swing${lowN > 1 ? 's' : ''} left out)` : ''}${pracN ? ` (${pracN} practice swing${pracN > 1 ? 's' : ''} left out)` : ''}. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
     <div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>You</th><th>Varies</th>${prev ? '<th>Change</th>' : ''}<th>Target</th><th></th></tr></thead><tbody>
     ${keyList.map(k => { const info = METRIC_INFO[k]; const v = S[k].mean; const pv = prev?.summary?.[k]?.mean;
       return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">${S[k].n > 1 ? '±' + fmtMetric(k, S[k].std).replace(/^-/, '') : '–'}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
@@ -323,8 +346,9 @@ async function renderSession(id) {
 
   ${prios.length > 1 ? `<section class="card"><h3>Also work on</h3>${prios.slice(1).map(p => `<details><summary>${esc(FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
-  ${(s.usableCount !== undefined && s.usableCount < s.swingCount) || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
-    ${s.usableCount < s.swingCount ? `<li>${s.swingCount - s.usableCount} of ${s.swingCount} swings were tracked with low confidence (hidden body parts, low frame rate or tracking gaps) and left out of the averages and diagnosis.</li>` : ''}
+  ${lowN || pracN || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
+    ${pracN ? `<li>${pracN} of ${s.swingCount} swings look like practice swings and are left out of the averages and diagnosis. (<span>${esc(pracWhy)}</span>) Change it under "Watch your swing" if that's wrong.</li>` : ''}
+    ${lowN ? `<li>${lowN} of ${s.swingCount} swings were tracked with low confidence (hidden body parts, low frame rate or tracking gaps) and left out of the averages and diagnosis.</li>` : ''}
     ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
   </ul></section>` : ''}
   <section class="card"><h3>What a single camera can't see</h3><p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
@@ -340,7 +364,7 @@ async function renderSession(id) {
   const chartKeys = ['tempo', 'downswing_s', 'backswing_s', 'spine_loss_impact', 'pelvis_to_ball', 'path_offset', 'head_down_impact', 'hip_sway_top', 'hip_slide_impact', 'lead_arm_top'].filter(k => S[k]);
   let ck = chartKeys[0];
   const drawSw = () => {
-    lineChart($('#swChart'), s.swings.map((w, i) => ({ x: `${i + 1}${w.lowConfidence ? '?' : ''}`, y: w.metrics[ck] })), METRIC_INFO[ck], 'bars');
+    lineChart($('#swChart'), s.swings.map((w, i) => ({ x: `${i + 1}${shot.isPractice(w) ? 'P' : w.lowConfidence ? '?' : ''}`, y: w.metrics[ck] })), METRIC_INFO[ck], 'bars');
   };
   $('#chartPick').innerHTML = `<select id="ckSel" style="width:auto">${chartKeys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('')}</select>`;
   $('#ckSel').addEventListener('change', e => { ck = e.target.value; drawSw(); });
@@ -362,7 +386,18 @@ async function renderSession(id) {
     sessions = sessions.filter(x => x !== s);
     location.hash = 'progress';
   });
-  $('#swsel').addEventListener('change', e => mountPlayer(s, +e.target.value));
+  const shotLine = i => {
+    const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
+    $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
+      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button>`;
+    $('#shotFlip').addEventListener('click', async () => {
+      w.practice = !pr; rescore(s); await store.put('sessions', s);
+      const y = scrollY; await renderSession(s.id); scrollTo(0, y); $('#swsel').value = i; $('#swsel').dispatchEvent(new Event('change'));
+      toast(w.practice ? 'Marked as a practice swing; averages updated' : 'Counted as a shot; averages updated');
+    });
+  };
+  shotLine(0);
+  $('#swsel').addEventListener('change', e => { mountPlayer(s, +e.target.value); shotLine(+e.target.value); });
   mountPlayer(s, 0);
 }
 
@@ -386,11 +421,42 @@ async function mountPlayer(s, swIdx) {
       <div class="seg" id="jump" role="group" aria-label="Jump to position"><button data-k="address">Address</button><button data-k="top">Top</button><button data-k="impact">Impact</button><button data-k="finish">Finish</button></div>
       <div class="row"><button class="btn" id="pp">Pause</button>
       <label class="check"><input type="checkbox" id="ov" checked> Overlay</label></div>
-    </div>`;
+    </div>
+    <div class="flight" id="flight"></div>`;
   const v = $('video', wrap), c = $('canvas', wrap), g = c.getContext('2d');
   if (wrap._url) URL.revokeObjectURL(wrap._url);
   v.src = wrap._url = URL.createObjectURL(file);
   const t0 = sw.start / clip.fps, t1 = (sw.end + 1) / clip.fps;
+  // shot tracer, from the ball's spot at address in the camera's perspective
+  const tImp = ((sw.t?.impact ?? sw.impact) + 0.5) / clip.fps;
+  const A = frames[sw.address] || frames.find(Boolean);
+  let flightPts = [];
+  const setFlight = () => {
+    flightPts = [];
+    if (!sw.tracer || !A) return;
+    const P = k => [A.p[k * 3], A.p[k * 3 + 1]], mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const sh = mid(P(11), P(12)), hp = mid(P(23), P(24)), hd = mid(P(15), P(16));
+    const L = Math.hypot(sh[0] - hp[0], sh[1] - hp[1]);
+    const ball = sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : [hd[0], Math.max(P(27)[1], P(28)[1])];
+    const cam = tracer.camera({ ball, L, hipY: hp[1], H: clip.h, view: s.view === 'fo' ? 'fo' : 'dtl', handed: s.handed });
+    flightPts = tracer.project(tracer.trajectory(sw.tracer, s.club), cam);
+  };
+  const flightUI = () => {
+    const p = sw.tracer, seg = (name, list, cur) => `<div class="seg" role="group" aria-label="${name}" data-f="${name}">${list.map(([l, v]) => `<button data-v="${v}" class="${p && p[name] === v ? 'on' : ''}" aria-pressed="${p && p[name] === v}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`;
+    const d = p && tracer.describe(p);
+    $('#flight').innerHTML = `<h4>Shot tracer</h4><p class="muted small">${p ? 'Drawn from the ball flight you picked, in this camera\'s perspective.' : 'Pick what the ball did and the tracer is drawn from your ball on the video.'}</p>
+      <div class="flightrow"><span>Start</span>${seg('start', tracer.START)}</div>
+      <div class="flightrow"><span>Curve</span>${seg('curve', tracer.CURVE)}</div>
+      <div class="flightrow"><span>Height</span>${seg('height', tracer.HEIGHT)}</div>
+      ${d ? `<p class="flightread"><b>${esc(d.name)}</b> <span>${esc(d.text)}</span> <span>${esc(d.fix)}</span></p>` : ''}`;
+    $('#flight').querySelectorAll('.seg').forEach(g => g.addEventListener('click', async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      sw.tracer = { ...tracer.DEFAULT, ...(sw.tracer || {}), [g.dataset.f]: +b.dataset.v };
+      setFlight(); flightUI(); await store.put('sessions', s);
+      if (v.paused) { v.currentTime = Math.min(t1 - 0.02, tImp + (t1 - tImp) * 0.9); }
+    }));
+  };
+  setFlight(); flightUI();
   v.playbackRate = 0.25;
   const fit = () => { c.width = v.clientWidth; c.height = v.clientHeight; c.style.left = v.offsetLeft + 'px'; c.style.top = v.offsetTop + 'px'; };
   const draw = () => {
@@ -403,6 +469,7 @@ async function mountPlayer(s, swIdx) {
       drawPath(g, sw.handPath, sc, i - sw.address);
       if (frames[i]) drawSkeleton(g, frames[i], sc);
     }
+    if (flightPts.length && v.currentTime >= tImp) { const k = (v.currentTime - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), c.width / clip.w); }
     'requestVideoFrameCallback' in v && !v.paused ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
   };
   v.addEventListener('loadedmetadata', () => { v.currentTime = t0; fit(); v.play().catch(() => {}); draw(); }, { once: true });
