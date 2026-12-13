@@ -5,6 +5,9 @@ import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
+// Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
+export const VERSION = '2026.12.13-b';
+
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -31,7 +34,15 @@ async function boot() {
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
   window.addEventListener('hashchange', route);
   route();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    // Always look for a new version on open; when one takes over, reload once so the new code runs.
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded && !busy) { reloaded = true; location.reload(); } });
+  }
+  const ver = document.createElement('p'); ver.className = 'muted small'; ver.style.cssText = 'text-align:center;margin:24px 0 90px';
+  ver.textContent = 'Swing Lab · version ' + VERSION; document.body.appendChild(ver);
   const net = () => { $('#netnote').textContent = navigator.onLine ? '' : 'Offline · still works'; };
   addEventListener('online', net); addEventListener('offline', net); net();
 }
@@ -69,7 +80,7 @@ function renderAnalyze() {
   </section>
   <section class="card" id="job" hidden>
     <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
-    <button class="btn small" id="cancel">Cancel</button>
+    <button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
   </section>
   <section class="card">
     <h3>Settings for this video</h3>
@@ -101,6 +112,11 @@ function renderAnalyze() {
   const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
   $('#cam').addEventListener('change', go); $('#pick').addEventListener('change', go);
   $('#cancel').addEventListener('click', cancelRun);
+  $('#diagCopy').addEventListener('click', async () => {
+    const t = await diagText();
+    try { await navigator.clipboard.writeText(t); toast('Copied. Paste it to Claude.'); }
+    catch { $('#jobS').textContent = t; toast('Select the text above and copy it.'); }
+  });
   if (busy) paintJob();
 }
 
@@ -111,13 +127,20 @@ function paintJob() {
   const bar = $('#jobP'); bar.style.width = (job.p * 100).toFixed(1) + '%';
   card.querySelector('.progress').classList.toggle('wait', job.wait);
   $('#cancel').hidden = !busy;
+  const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag;
+}
+
+async function diagText() {
+  const { diag } = await import('./pose.js');
+  return JSON.stringify({ version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
+    card: { title: job.title, text: job.text }, ...diag });
 }
 
 // Cancel always frees the app, even if a step is stuck and never answers.
 function cancelRun() {
   if (!busy) return;
   busy.abort(); busy = null; clearInterval(job.watch);
-  Object.assign(job, { title: 'Cancelled', text: 'You can choose another video now.', p: 0, wait: false });
+  Object.assign(job, { title: 'Cancelled', text: 'You can choose another video now.', p: 0, wait: false, showDiag: true });
   paintJob();
 }
 
@@ -125,10 +148,10 @@ async function run(files) {
   if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return toast('An analysis is still running. Cancel it to start a new one.'); }
   const me = busy = new AbortController();
   const live = () => busy === me; // false once cancelled
-  Object.assign(job, { title: files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing', text: 'Opening the video…', p: 0, wait: true, last: Date.now() });
+  Object.assign(job, { title: files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing', text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false });
   paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const setT = t => { if (!live()) return; job.title = t; paintJob(); };
-  const doneUI = () => { clearInterval(job.watch); const c = $('#cancel'); if (c) c.hidden = true; };
+  const doneUI = (diag = true) => { clearInterval(job.watch); job.showDiag = diag; const c = $('#cancel'); if (c) c.hidden = true; const d = $('#diagCopy'); if (d) d.hidden = !diag; };
   const status = (t, p) => {
     if (!live()) return;
     job.text = t; job.last = Date.now();
@@ -138,7 +161,7 @@ async function run(files) {
   clearInterval(job.watch);
   job.watch = setInterval(() => { // if nothing has moved for a minute, say so
     if (!live()) return clearInterval(job.watch);
-    if (Date.now() - job.last > 60000 && !/still working/.test(job.text)) { job.text += ' (still working: if nothing changes, press Cancel and try a shorter clip)'; paintJob(); }
+    if (Date.now() - job.last > 60000 && !/still working/.test(job.text)) { job.text += ' (still working: if nothing changes, press Cancel and try a shorter clip)'; job.showDiag = true; paintJob(); }
   }, 5000);
   const { openVideo, closeVideo, trackVideo, grabFrame } = await import('./pose.js');
   const id = uid();
@@ -192,7 +215,7 @@ async function run(files) {
     Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length, usableCount: usable.length });
     await store.put('sessions', session);
     sessions.unshift(session);
-    busy = null; doneUI();
+    busy = null; doneUI(false);
     if (!location.hash || location.hash === '#analyze') location.hash = 'session-' + id;
     else toast('Analysis finished: open it from Progress.');
   } catch (e) {

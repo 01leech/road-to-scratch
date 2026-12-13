@@ -19,6 +19,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
 - Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`; test screens with Playwright against a local server.
+- On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
 ## Agents (in .claude/agents)

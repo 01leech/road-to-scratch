@@ -1,5 +1,5 @@
 // Offline support: cache the app shell and the pose model after the first visit.
-const CACHE = 'swing-lab-v5', MODELS = 'swing-lab-models';
+const CACHE = 'swing-lab-2026.12.13-b', MODELS = 'swing-lab-models';
 const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/analysis.js', 'js/coach.js', 'js/pose.js', 'js/store.js', 'js/quiz.js', 'js/imports.js',
   'lib/vision_bundle.mjs', 'lib/wasm/vision_wasm_internal.js', 'lib/wasm/vision_wasm_internal.wasm',
   'models/pose_landmarker_full.task', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png'];
@@ -14,7 +14,8 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     if (big) { const hit = (await c.match(e.request)) || (await caches.open(MODELS).then(m => m.match(e.request))); if (hit) return hit; }
-    try { const r = await fetch(e.request); if (r.ok) c.put(e.request, r.clone()); return r; }
+    // no-cache: always ask the server whether the file changed (cheap), so a new version shows up on the next open
+    try { const r = await fetch(e.request, big ? {} : { cache: 'no-cache' }); if (r.ok) c.put(e.request, r.clone()); return r; }
     catch {
       const hit = await c.match(e.request, { ignoreSearch: true });
       if (hit) return hit;

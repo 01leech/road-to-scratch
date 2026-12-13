@@ -2,22 +2,36 @@
 import { FilesetResolver, PoseLandmarker } from '../lib/vision_bundle.mjs';
 
 let landmarker = null, loadedModel = null;
+// Details of the last run, for the "Copy details" button when something goes wrong.
+export const diag = {};
+// iPhone/iPad (all browsers there use Safari's engine): the GPU path of the pose model is unreliable, use the CPU.
+export const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const withTimeout = (promise, ms, msg) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 
-export async function loadModel(quality = 'full', onStatus = () => {}) {
-  if (landmarker && loadedModel === quality) return landmarker;
+export async function loadModel(quality = 'full', onStatus = () => {}, delegate = isIOS ? 'CPU' : 'GPU') {
+  const key = quality + delegate;
+  if (landmarker && loadedModel === key) return landmarker;
+  diag.step = 'load model'; diag.quality = quality;
   onStatus(quality === 'heavy' ? 'Loading the high-accuracy pose model (30 MB the first time)…' : 'Loading the pose model (9 MB the first time)…');
   const fileset = await FilesetResolver.forVisionTasks(new URL('../lib/wasm', import.meta.url).href);
   const modelAssetPath = new URL(`../models/pose_landmarker_${quality}.task`, import.meta.url).href;
-  const make = delegate => PoseLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath, delegate }, runningMode: 'VIDEO', numPoses: 1,
+  const make = d => PoseLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath, delegate: d }, runningMode: 'VIDEO', numPoses: 1,
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
-  // Some phones never finish setting up the GPU path: fall back to the CPU instead of waiting forever.
-  try { landmarker = await withTimeout(make('GPU'), 45000, 'GPU setup timed out'); }
-  catch { onStatus('Starting the pose model…'); landmarker = await withTimeout(make('CPU'), 90000, 'The pose model did not start. Check your connection and try again.'); }
-  loadedModel = quality;
+  if (landmarker) { try { landmarker.close(); } catch {} landmarker = null; }
+  // Some devices never finish setting up the GPU path: fall back to the CPU instead of waiting forever.
+  if (delegate === 'GPU') {
+    try { landmarker = await withTimeout(make('GPU'), 45000, 'GPU setup timed out'); diag.delegate = 'GPU'; }
+    catch (e) { diag.gpuError = String(e.message || e); delegate = 'CPU'; }
+  }
+  if (!landmarker) {
+    onStatus('Starting the pose model…');
+    landmarker = await withTimeout(make('CPU'), 90000, 'The pose model did not start. Check your connection and try again.');
+    diag.delegate = 'CPU';
+  }
+  loadedModel = quality + delegate;
   return landmarker;
 }
 
@@ -30,10 +44,12 @@ export function openVideo(file) {
     v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;z-index:-1';
     document.body.appendChild(v);
     let done = false;
+    diag.step = 'open video'; diag.file = { type: file.type, size: Math.round(file.size / 1e6) + ' MB' };
     const fail = msg => { if (done) return; done = true; v.remove(); reject(new Error(msg)); };
     const ok = async () => {
       if (done || !v.videoWidth || !Number.isFinite(v.duration)) return;
       done = true;
+      diag.video = { w: v.videoWidth, h: v.videoHeight, duration: +v.duration.toFixed(2) };
       try { await seek(v, Math.min(0.05, v.duration / 2)); } catch {}
       resolve(v);
     };
@@ -71,19 +87,22 @@ export async function estimateFps(v) {
 
 // Seek and wait for the frame. A seek that never reports back (it happens on some phones) gives up after 4 s
 // rather than stalling the whole analysis.
+// Seek and wait for the frame; resolves true, or false if the seek never reported back (it happens on some
+// phones: give up after 4 s rather than stall the whole analysis).
 const seek = (v, t) => new Promise(res => {
   let timer;
-  const done = () => { clearTimeout(timer); v.removeEventListener('seeked', done); res(); };
-  v.addEventListener('seeked', done);
-  timer = setTimeout(done, 4000);
+  const done = ok => { clearTimeout(timer); v.removeEventListener('seeked', onSeek); res(ok); };
+  const onSeek = () => done(true);
+  v.addEventListener('seeked', onSeek);
+  timer = setTimeout(() => done(false), 4000);
   v.currentTime = t;
 });
 
 // Run pose on every frame (capped at maxFps). Returns { frames, fps, width, height, duration }.
 export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress = () => {}, signal } = {}) {
-  const lm = await loadModel(quality, onProgress);
-  onProgress('Checking the frame rate…');
-  const srcFps = await estimateFps(v);
+  let lm = await loadModel(quality, onProgress);
+  onProgress('Checking the frame rate…'); diag.step = 'frame rate';
+  const srcFps = await estimateFps(v); diag.srcFps = srcFps;
   const fps = Math.min(srcFps, quality === 'heavy' ? Math.max(maxFps, 120) : maxFps);
   const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
   const W = Math.round(v.videoWidth * scale), H = Math.round(v.videoHeight * scale);
@@ -93,11 +112,23 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
   const frames = new Array(n).fill(null);
   const W0 = [11, 12, 23, 24];
   const t0 = performance.now();
+  diag.step = 'tracking'; diag.frames = n; diag.fps = fps; diag.seekTimeouts = 0;
+  let found = 0, tsOff = 0;
   for (let i = 0; i < n; i++) {
     if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-    await seek(v, Math.min(v.duration - 0.001, (i + 0.5) / fps));
+    if (!(await seek(v, Math.min(v.duration - 0.001, (i + 0.5) / fps)))) diag.seekTimeouts++;
     g.drawImage(v, 0, 0, W, H);
-    const r = lm.detectForVideo(c, Math.round((i + 1) * 1000 / fps));
+    let r;
+    try { r = lm.detectForVideo(c, tsOff + Math.round((i + 1) * 1000 / fps)); }
+    catch (e) { diag.detectError = String(e.message || e); if (diag.delegate === 'CPU') throw e; r = {}; }
+    // Nothing found in the first 20 frames on the GPU: try again on the CPU before giving up.
+    if (r.landmarks && r.landmarks[0]) found++;
+    if (i === 19 && !found && diag.delegate === 'GPU') {
+      diag.retriedOnCPU = true;
+      lm = await loadModel(quality, onProgress, 'CPU');
+      tsOff = 0; i = -1; continue;
+    }
+    diag.done = i + 1; diag.found = found;
     if (r.landmarks && r.landmarks[0]) {
       const p = new Float32Array(99);
       r.landmarks[0].forEach((q, k) => { p[k * 3] = q.x * v.videoWidth; p[k * 3 + 1] = q.y * v.videoHeight; p[k * 3 + 2] = q.visibility ?? 1; });
