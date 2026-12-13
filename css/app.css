@@ -14,7 +14,7 @@ p{margin:.3em 0 .8em}a{color:var(--green2)}
 .top .muted{color:#BFD5C9}
 main{max-width:1080px;margin:0 auto;padding:16px}
 main:focus{outline:none}
-.tabs{position:fixed;bottom:0;left:0;right:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs{position:fixed;bottom:0;left:0;right:0;z-index:5;display:grid;grid-template-columns:repeat(5,1fr);background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0 10px;color:var(--muted);text-decoration:none;font-size:12px;font-weight:600;min-height:56px}
 .tabs svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tabs a.on{color:var(--green2)}
@@ -100,3 +100,16 @@ details.fold[open]{padding-bottom:16px}
 .club-out{font-size:40px;font-weight:800;line-height:1}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:2px 0;padding-inline-start:9em}.stack td::before{content:attr(data-l);float:inline-start;width:8.5em;margin-inline-start:-9em;color:var(--muted);font-size:13px}.stack td:empty{display:none}.stack td:first-child{padding-inline-start:0;font-weight:700}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.qwrap{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:760px){.qwrap{grid-template-columns:minmax(0,300px) minmax(0,1fr)}}
+.qmap svg.hole{width:100%;max-width:300px;max-height:34vh;display:block;margin:0 auto;border-radius:12px}
+.qopts{display:grid;gap:10px;margin:8px 0 12px}
+.qopt{font:inherit;text-align:left;padding:12px 14px;min-height:52px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;font-weight:600}
+.qopt:hover:not(:disabled){border-color:var(--green2)}
+.qopt.ok{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.qopt.bad{border-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent)}
+.qopt:disabled{cursor:default}
+.qfb{border-radius:12px;padding:12px 14px;margin:0 0 12px;background:var(--bg);border-left:5px solid var(--ok)}
+.qfb.bad{border-left-color:var(--red)}
+.qprin{color:var(--green2)}

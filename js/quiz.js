@@ -1,0 +1,295 @@
+// Strategy quiz: course-management scenarios + club-selection questions built from the player's own distances.
+import { pickClub } from './coach.js';
+
+export const CATEGORIES = {
+  tee: 'Tee shots', approach: 'Approach', short: 'Short game', putting: 'Putting',
+  recovery: 'Trouble & recovery', par5: 'Par 5s', conditions: 'Wind, lies & weather', scoring: 'Scoring & mindset', clubs: 'Club selection',
+};
+
+// Hole drawings: viewBox 0 0 300 400, tee at the bottom, green at the top.
+// shapes: fairway/rough paths, hazards (water, bunker, trees, ob), green ellipse, pin, ball, targets (A/B/C).
+const FW_STRAIGHT = 'M120 390 C110 300 100 220 115 140 L185 140 C200 220 190 300 180 390 Z';
+const FW_DOGLEFT = 'M150 390 C150 320 150 260 140 220 C120 170 80 140 60 110 L110 80 C135 120 175 160 195 210 C210 260 205 320 200 390 Z';
+
+export const SCENARIOS = [
+  {
+    id: 'tee-water-narrow', cat: 'tee', title: 'Par 4, 400 yd, water right',
+    situation: 'A creek crosses the right side of the fairway from 230 to 270 yd off the tee. The fairway narrows to 20 yd there. Your driver carries 245 and you miss right more than left. Your 3-wood carries 225.',
+    hole: { fairway: FW_STRAIGHT, hazards: [{ t: 'water', d: 'M175 150 C200 160 230 175 260 175 L260 215 C230 215 200 205 178 195 Z' }], green: [150, 50, 38, 26], pin: [150, 45], ball: [150, 385], targets: [[150, 180, 'A'], [140, 220, 'B']] },
+    q: 'Best play?', options: [
+      { text: 'Driver aimed at the left edge (A), cutting the corner short of the creek', ok: false, why: 'Your driver lands right in the narrowest part, and with a right miss you bring the creek fully into play. A penalty costs about a full stroke on average.' },
+      { text: '3-wood or hybrid to the wide part short of the creek (B)', ok: true, why: 'Laying back to where the fairway is wide removes the penalty. You give up 20–30 yd, which usually costs only a fraction of a stroke from the fairway, far less than the water does.' },
+      { text: 'Driver straight down the middle and hope', ok: false, why: 'Hope isn\'t a strategy. Your 245 carry lands right where the hazard and the narrowing meet.' },
+    ],
+    principle: 'Club down only when the hazard is in your driver\'s landing zone. Otherwise distance usually wins.',
+  },
+  {
+    id: 'tee-wide-open', cat: 'tee', title: 'Par 4, 430 yd, wide open',
+    situation: 'A wide fairway with light rough and no hazards within 60 yd of the landing area on either side. Your driver carries 245 and finds the fairway about 45% of the time. Your 3-wood carries 225 and finds it about 55%.',
+    hole: { fairway: 'M100 390 C90 300 85 220 95 140 L205 140 C215 220 210 300 200 390 Z', green: [150, 50, 38, 26], pin: [160, 50], ball: [150, 385] },
+    q: 'Which club off the tee?', options: [
+      { text: 'Driver', ok: true, why: 'Strokes-gained research consistently shows extra distance is worth more than hitting the fairway when the misses are just light rough. A 20-yd shorter approach outweighs the rough.' },
+      { text: '3-wood for accuracy', ok: false, why: 'Without penalty trouble the extra fairways rarely make up for a 20–25 yd longer approach on a long par 4.' },
+      { text: 'Hybrid to guarantee the fairway', ok: false, why: 'This leaves a long iron into a long par 4, which costs more than the rough would.' },
+    ],
+    principle: 'With no penalty trouble in range, hit driver and take the distance.',
+  },
+  {
+    id: 'tee-dogleg', cat: 'tee', title: 'Dogleg left, trees inside',
+    situation: 'The hole bends left at 240 yd with tall trees guarding the corner. Straight through the dogleg at 270 yd is light rough. Your driver carries 245 with a slight fade.',
+    hole: { fairway: FW_DOGLEFT, hazards: [{ t: 'trees', c: [[95, 200, 22], [70, 240, 20], [115, 250, 18]] }], green: [80, 60, 34, 24], pin: [80, 58], ball: [175, 385], targets: [[120, 205, 'A'], [170, 225, 'B']] },
+    q: 'Where do you aim?', options: [
+      { text: 'Over the trees at A to shorten the hole', ok: false, why: 'You need a perfect carry and draw: anything short or with your normal fade ends in the trees. Blocked out from the trees typically costs 0.5–1 stroke.' },
+      { text: 'The right-centre of the fairway at the corner (B), letting the fade work', ok: true, why: 'This uses your stock shape, keeps the trees out of play, and leaves a mid-iron into the green.' },
+      { text: 'Hit driver as hard as possible straight through the corner', ok: false, why: 'With a fade you run through into the rough, and hitting harder widens your dispersion.' },
+    ],
+    principle: 'Pick the target that suits your stock shot shape. Don\'t try to hit a shot you don\'t own.',
+  },
+  {
+    id: 'app-pin-left-water', cat: 'approach', title: '160 yd, pin tucked left by water',
+    situation: 'The pin is 6 yd from the left edge with water left of the green. The green is 30 yd wide. Your 7-iron spreads about ±12 yd left to right.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', hazards: [{ t: 'water', d: 'M40 20 L100 20 C105 60 100 100 95 130 L40 130 Z' }], green: [150, 70, 48, 30], pin: [112, 68], ball: [150, 330], targets: [[112, 68, 'A'], [150, 72, 'B'], [190, 74, 'C']] },
+    q: 'Where do you aim?', options: [
+      { text: 'At the pin (A)', ok: false, why: 'Half your dispersion is left of the pin, and left is water. Expected score from aiming here is much worse than aiming centre.' },
+      { text: 'The centre of the green (B)', ok: true, why: 'With a ±12 yd spread, centre keeps almost every shot dry and on or near the green. A 15–20 ft putt is fine.' },
+      { text: 'The right edge (C)', ok: false, why: 'Too conservative: you start missing the green right on a lot of shots and leave a tough chip.' },
+    ],
+    principle: 'Aim so your whole shot pattern avoids the penalty, usually the centre of the green or the side away from trouble.',
+  },
+  {
+    id: 'app-shortside', cat: 'approach', title: 'Bunker short-right, pin right',
+    situation: 'The pin is on the right side of the green, just over a deep bunker. Short and right of the green is the bunker; left of the pin there is 20 yd of green. You have 140 yd.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', hazards: [{ t: 'bunker', e: [190, 105, 26, 14] }], green: [150, 70, 48, 30], pin: [185, 72], ball: [150, 330], targets: [[185, 72, 'A'], [140, 66, 'B']] },
+    q: 'What\'s the smart target?', options: [
+      { text: 'Pin-high, left of the flag (B)', ok: true, why: 'A miss left still leaves an uphill putt or an easy chip with green to work with. A miss short-right at the pin leaves you short-sided in a deep bunker.' },
+      { text: 'Straight at the flag (A)', ok: false, why: 'The miss short-right is the worst spot on the hole: short-sided in a deep bunker.' },
+    ],
+    principle: 'Never short-side yourself. Miss on the side with the most green.',
+  },
+  {
+    id: 'app-front-back', cat: 'approach', title: 'Front pin over a bunker',
+    situation: '150 yd to a front pin that sits 4 yd over a bunker. The green runs 30 yd deep. Most amateur approach misses finish short.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', hazards: [{ t: 'bunker', e: [150, 112, 34, 12] }], green: [150, 70, 40, 34], pin: [150, 96], ball: [150, 330] },
+    q: 'Which yardage do you play?', options: [
+      { text: 'The pin number exactly (150)', ok: false, why: 'With most misses finishing short, playing the pin number puts a large share of shots in the bunker.' },
+      { text: 'About the middle of the green (around 160)', ok: true, why: 'Club to the middle: a shot 10 yd short is still on the green, and long leaves an uphill putt.' },
+      { text: 'Play short and chip on', ok: false, why: 'Laying up short of a bunker from 150 yd costs strokes on average compared with hitting the green.' },
+    ],
+    principle: 'Most amateurs come up short. Club to the middle of the green unless long is dead.',
+  },
+  {
+    id: 'par5-layup', cat: 'par5', title: 'Par 5 second shot: go or lay up?',
+    situation: '250 yd to the green, which is guarded by water front and right. Your 3-wood carries 225 off the fairway when you strike it well, which is about 1 in 3 times.',
+    hole: { fairway: 'M110 390 C105 300 110 220 120 160 L180 160 C190 220 195 300 190 390 Z', hazards: [{ t: 'water', d: 'M90 120 L230 120 L230 145 L90 145 Z' }], green: [150, 70, 44, 28], pin: [160, 70], ball: [150, 330], targets: [[150, 70, 'A'], [150, 195, 'B']] },
+    q: 'Best play?', options: [
+      { text: 'Go for it with the 3-wood (A)', ok: false, why: 'Your 3-wood can\'t carry 250, and even a perfect one finishes in or short of the water. This is the classic blow-up hole.' },
+      { text: 'Lay up to a full-wedge distance short of the water (B)', ok: true, why: 'Lay up to where you face no forced carry beyond your comfort and have a full wedge in. Birdie is still possible and double is off the table.' },
+    ],
+    principle: 'Go for a par 5 in two only when your realistic miss is still safe.',
+  },
+  {
+    id: 'rec-trees', cat: 'recovery', title: 'In the trees, small gap',
+    situation: 'Your drive is in the trees 160 yd out. There is a 2-yd gap toward the green through branches, or a wide-open punch sideways to the fairway 60 yd ahead.',
+    hole: { fairway: FW_STRAIGHT, hazards: [{ t: 'trees', c: [[70, 230, 20], [60, 270, 22], [95, 260, 16], [80, 300, 20], [100, 215, 14]] }], green: [150, 50, 38, 26], pin: [150, 50], ball: [78, 255], targets: [[130, 120, 'A'], [140, 215, 'B']] },
+    q: 'What do you do?', options: [
+      { text: 'Thread the gap toward the green (A)', ok: false, why: 'Hitting a branch can leave you deeper in the trees or out of bounds, turning a bogey into a triple. The odds of the gap working are low.' },
+      { text: 'Punch out to the fairway (B)', ok: true, why: 'Taking your medicine leaves a wedge in, with par still possible and bogey very likely. That beats the expected score of the hero shot.' },
+    ],
+    principle: 'When trouble costs more than a shot, get back into play first.',
+  },
+  {
+    id: 'rec-fairway-bunker', cat: 'recovery', title: 'Fairway bunker, lip in front',
+    situation: '170 yd from the green in a fairway bunker with a moderate lip. Good lie. Your 5-iron would get there, but its flight is low.',
+    hole: { fairway: FW_STRAIGHT, hazards: [{ t: 'bunker', e: [145, 240, 22, 12] }], green: [150, 50, 38, 26], pin: [150, 50], ball: [145, 240] },
+    q: 'Which club?', options: [
+      { text: '5-iron to reach the green', ok: false, why: 'A low 5-iron risks catching the lip and staying in the bunker. That\'s the worst result.' },
+      { text: 'Enough loft to clear the lip comfortably (say an 8-iron), even if it comes up short', ok: true, why: 'Priority one is getting out cleanly. A shot 20 yd short leaves an easy chip; hitting the lip leaves another bunker shot.' },
+    ],
+    principle: 'From a fairway bunker, choose the club that clears the lip first, then think about distance.',
+  },
+  {
+    id: 'short-chip-choice', cat: 'short', title: 'Just off the green, lots of green to work with',
+    situation: 'You are 3 yd off the green on a tight fairway lie. The pin is 20 yd away on a flat green.',
+    hole: { fairway: 'M60 390 L240 390 L240 200 L60 200 Z', green: [150, 110, 90, 70], pin: [170, 80], ball: [150, 190] },
+    q: 'Best shot?', options: [
+      { text: 'Lob wedge flop shot', ok: false, why: 'The highest-risk shot in golf, and unnecessary here. Small strike errors produce big distance errors.' },
+      { text: 'Putter, or a bump-and-run with an 8- or 9-iron', ok: true, why: 'Get the ball rolling as soon as possible. A rolling ball is far more predictable than a flying one, and your worst result is still good.' },
+      { text: 'Sand wedge pitch landing near the hole', ok: false, why: 'This works, but it\'s harder to control than a putt or bump-and-run on a tight lie.' },
+    ],
+    principle: 'Use the least loft that gets the ball onto the green and rolling: putt when you can, chip when you can\'t putt, pitch only when you must.',
+  },
+  {
+    id: 'short-shortsided-bunker', cat: 'short', title: 'Short-sided in a greenside bunker',
+    situation: 'You are in a greenside bunker with only 5 yd of green between the lip and the pin, which runs away from you downhill.',
+    hole: { fairway: 'M60 390 L240 390 L240 220 L60 220 Z', hazards: [{ t: 'bunker', e: [150, 175, 40, 18] }], green: [150, 95, 90, 60], pin: [150, 140], ball: [150, 178], targets: [[150, 140, 'A'], [150, 90, 'B']] },
+    q: 'What\'s the target?', options: [
+      { text: 'Try to stop it next to the pin (A)', ok: false, why: 'Stopping it in 5 yd downhill needs a perfect shot; the common results are in the bunker or racing past anyway.' },
+      { text: 'Get it out and onto the green, accepting 15–25 ft past (B)', ok: true, why: 'Avoid the double. Out and on with a two-putt is a bogey at worst, and sometimes you hole the putt.' },
+    ],
+    principle: 'When short-sided, the goal is to stay out of the big number, not to get up and down at any cost.',
+  },
+  {
+    id: 'putt-lag', cat: 'putting', title: '45-ft putt',
+    situation: 'You have a 45-ft putt across a medium-speed green.',
+    hole: { fairway: 'M0 400 L300 400 L300 0 L0 0 Z', green: [150, 200, 130, 180], pin: [150, 60], ball: [150, 340] },
+    q: 'What\'s the main goal?', options: [
+      { text: 'Hole it: be aggressive', ok: false, why: 'Even tour players hole only a few percent from 45 ft. Charging it leads to 3-putts.' },
+      { text: 'Speed: finish within about 3 ft, ideally just past the hole', ok: true, why: '3-putts mostly come from poor speed on long putts. Focus on distance and you take most of the 3-putts off the card.' },
+      { text: 'Make sure you\'re short so the next putt is uphill', ok: false, why: 'Too passive: you leave long second putts, and putts that come up short never go in.' },
+    ],
+    principle: 'On long putts, speed is everything.',
+  },
+  {
+    id: 'cond-into-wind', cat: 'conditions', title: '150 yd into a 15 mph wind',
+    situation: '150 yd into a 15 mph headwind. Your 7-iron carries 155 and your 6-iron 165 in calm conditions.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', green: [150, 70, 44, 28], pin: [150, 70], ball: [150, 330], wind: 'into' },
+    q: 'Which club and swing?', options: [
+      { text: 'A hard 7-iron', ok: false, why: 'Swinging harder adds spin, and spin climbs into the wind. It often comes up short and drifts.' },
+      { text: 'An easy, smooth 5- or 6-iron with a slightly lower finish', ok: true, why: 'A 15 mph headwind adds roughly 10–15% (about 165–175 yd effective). Clubbing up and swinging easy lowers the spin and gives a more solid flight.' },
+    ],
+    principle: '"When it\'s breezy, swing easy." Into the wind, take more club and less swing.',
+  },
+  {
+    id: 'cond-ball-above', cat: 'conditions', title: 'Ball above your feet',
+    situation: 'A right-hander has an iron shot from a lie where the ball is well above the feet.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', green: [150, 70, 44, 28], pin: [150, 70], ball: [150, 330] },
+    q: 'Which way will the ball tend to go, and what do you do?', options: [
+      { text: 'Left. Aim a little right, grip down, and make a flatter swing.', ok: true, why: 'With the ball above your feet, the swing gets flatter and the clubface points left at impact. Grip down for control and aim right of target.' },
+      { text: 'Right. Aim left.', ok: false, why: 'That\'s the ball-below-feet pattern.' },
+      { text: 'It flies straight. No adjustment.', ok: false, why: 'Sloping lies reliably change direction, especially with lofted clubs.' },
+    ],
+    principle: 'Ball above the feet goes left; ball below the feet goes right (for a right-hander).',
+  },
+  {
+    id: 'cond-flyer', cat: 'conditions', title: 'Light rough, ball sitting up',
+    situation: 'Your ball is in light rough with grass behind it, 150 yd to a pin with trouble long.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', hazards: [{ t: 'water', d: 'M60 10 L240 10 L240 35 L60 35 Z' }], green: [150, 75, 44, 28], pin: [150, 70], ball: [195, 320] },
+    q: 'What should you expect?', options: [
+      { text: 'A flyer: less spin, it may go farther and won\'t stop quickly. Consider less club and landing it short.', ok: true, why: 'Grass between the club and ball cuts spin. With trouble long, play for it to run.' },
+      { text: 'It will come out short. Take more club.', ok: false, why: 'That\'s true of heavy rough. From light rough with the ball sitting up, flyers are the danger, and more club brings the water into play.' },
+    ],
+    principle: 'Light rough produces flyers; heavy rough grabs the club. Read the lie before you pick the club.',
+  },
+  {
+    id: 'cond-downhill', cat: 'conditions', title: '150 yd, 15 yd downhill',
+    situation: 'The green sits 15 yd below you, 150 yd away. Calm. Your 8-iron carries 142 and your 9-iron 131.',
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', green: [150, 70, 44, 28], pin: [150, 70], ball: [150, 330] },
+    q: 'Which club?', options: [
+      { text: '7-iron: 150 is a 7-iron', ok: false, why: 'Ignores the drop. It will fly long.' },
+      { text: '9-iron (about 135 playing distance)', ok: true, why: 'A common rule of thumb is about 1 yd shorter per yard of drop, so 150 plays like about 135, which is a 9-iron for you.' },
+      { text: '8-iron', ok: false, why: 'Close, but at 142 carry it likely flies the pin.' },
+    ],
+    principle: 'Adjust for elevation: roughly a yard per yard of height change.',
+  },
+  {
+    id: 'score-after-double', cat: 'scoring', title: 'Just made a triple',
+    situation: 'You made a triple on the last hole. The next hole is a tight par 4 with OB right.',
+    hole: { fairway: FW_STRAIGHT, hazards: [{ t: 'ob', x: 240 }], green: [150, 50, 38, 26], pin: [150, 50], ball: [150, 385] },
+    q: 'What\'s the right mindset?', options: [
+      { text: 'Get it back with an aggressive birdie attempt', ok: false, why: 'Chasing strokes is how one bad hole becomes three. Aggression with OB in play is the opposite of what you need.' },
+      { text: 'Play the hole on its merits, same routine and strategy as always', ok: true, why: 'The best scorers reset. Every hole is independent: pick the smart target, hit your stock shot, and take par or bogey.' },
+    ],
+    principle: 'Never chase a bad hole. Reset and play the next shot on its own merits.',
+  },
+  {
+    id: 'score-par3-long', cat: 'approach', title: 'Long par 3, 205 yd',
+    situation: '205 yd to a pin over a bunker, with water long. Your hybrid carries 200 with a wide dispersion.',
+    hole: { fairway: 'M120 390 L180 390 L180 330 L120 330 Z', hazards: [{ t: 'bunker', e: [150, 108, 34, 12] }, { t: 'water', d: 'M60 10 L240 10 L240 30 L60 30 Z' }], green: [150, 70, 44, 28], pin: [150, 78], ball: [150, 360], targets: [[150, 78, 'A'], [150, 150, 'B']] },
+    q: 'Best plan?', options: [
+      { text: 'Hybrid at the flag (A)', ok: false, why: 'Long is water and short is a bunker; your wide dispersion brings both in.' },
+      { text: 'Hybrid to the front-centre, accepting a long putt or a chip from short', ok: true, why: 'Aim at the fat part of the green; a miss short of the bunker leaves a simple chip, and long is unlikely. Bogey is the worst common result.' },
+      { text: 'Lay up short with a wedge (B)', ok: false, why: 'Too passive: it gives up the chance of a par putt from the green, and still leaves a pitch over the bunker.' },
+    ],
+    principle: 'On long par 3s, play to the fat part of the green and let your short game save par.',
+  },
+  {
+    id: 'putt-uphill', cat: 'putting', title: '8-ft putt: uphill or downhill?',
+    situation: 'On an approach you can choose to leave the ball below the hole or above it on a sloping green.',
+    hole: { fairway: 'M0 400 L300 400 L300 0 L0 0 Z', green: [150, 200, 130, 180], pin: [150, 180], ball: [150, 320], targets: [[150, 250, 'A'], [150, 110, 'B']] },
+    q: 'Where would you rather putt from?', options: [
+      { text: 'Below the hole, putting uphill (A)', ok: true, why: 'Uphill putts can be hit firmly on a straighter line, and a miss stays close. Downhill putts break more and run past.' },
+      { text: 'Above the hole, putting downhill (B)', ok: false, why: 'Downhill putts are faster, break more and are harder to judge.' },
+    ],
+    principle: 'Leave yourself below the hole: plan approaches and chips for uphill putts.',
+  },
+];
+
+// ---------- Hole renderer ----------
+const COL = { rough: '#5E9C4C', fairway: '#7CC264', green: '#9BE07F', water: '#3B82C4', bunker: '#EAD9A6', trees: '#2F6B34', ob: '#fff' };
+const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export function holeSVG(h) {
+  if (!h) return '';
+  let s = `<svg viewBox="0 0 300 400" class="hole" role="img" aria-label="Hole diagram"><rect width="300" height="400" fill="${COL.rough}"/>`;
+  if (h.fairway) s += `<path d="${h.fairway}" fill="${COL.fairway}"/>`;
+  for (const z of h.hazards || []) {
+    if (z.t === 'trees') for (const [x, y, r] of z.c) s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${COL.trees}" stroke="#1F4A24" stroke-width="2"/>`;
+    else if (z.t === 'bunker') s += `<ellipse cx="${z.e[0]}" cy="${z.e[1]}" rx="${z.e[2]}" ry="${z.e[3]}" fill="${COL.bunker}" stroke="#C9B57E" stroke-width="2"/>`;
+    else if (z.t === 'ob') s += `<line x1="${z.x}" y1="0" x2="${z.x}" y2="400" stroke="#fff" stroke-width="3" stroke-dasharray="6 8"/><text x="${z.x + 6}" y="200" fill="#fff" font-size="13" font-weight="700">OB</text>`;
+    else s += `<path d="${z.d}" fill="${COL.water}"/>`;
+  }
+  if (h.green) s += `<ellipse cx="${h.green[0]}" cy="${h.green[1]}" rx="${h.green[2]}" ry="${h.green[3]}" fill="${COL.green}" stroke="#6FBF55" stroke-width="2"/>`;
+  if (h.pin) s += `<line x1="${h.pin[0]}" y1="${h.pin[1]}" x2="${h.pin[0]}" y2="${h.pin[1] - 22}" stroke="#222" stroke-width="2"/><path d="M${h.pin[0]} ${h.pin[1] - 22} l12 5 l-12 5z" fill="#F5C518"/><circle cx="${h.pin[0]}" cy="${h.pin[1]}" r="3" fill="#222"/>`;
+  if (h.ball) s += `<circle cx="${h.ball[0]}" cy="${h.ball[1]}" r="6" fill="#fff" stroke="#222" stroke-width="1.5"/>`;
+  for (const [x, y, l] of h.targets || []) s += `<circle cx="${x}" cy="${y}" r="12" fill="#0E3B2C" stroke="#fff" stroke-width="2"/><text x="${x}" y="${y + 5}" text-anchor="middle" fill="#fff" font-size="14" font-weight="800">${escTxt(l)}</text>`;
+  if (h.wind) s += `<g transform="translate(250 360)"><path d="M0 ${h.wind === 'into' ? -18 : 18} L0 ${h.wind === 'into' ? 18 : -18} M-7 ${h.wind === 'into' ? 10 : -10} L0 ${h.wind === 'into' ? 18 : -18} L7 ${h.wind === 'into' ? 10 : -10}" stroke="#fff" stroke-width="3" fill="none"/><text x="0" y="34" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">WIND</text></g>`;
+  return s + '</svg>';
+}
+
+// ---------- Club-selection questions from the player's own distances ----------
+export const SAMPLE_CLUBS = [['Driver', 230], ['3W', 210], ['Hybrid', 190], ['5i', 175], ['6i', 165], ['7i', 155], ['8i', 145], ['9i', 135], ['PW', 120], ['GW', 105], ['SW', 90]]
+  .map(([club, carry]) => ({ club, carry }));
+
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const pick = a => a[Math.floor(Math.random() * a.length)];
+
+export function makeClubQuestion(clubs) {
+  const list = (clubs || []).filter(c => +c.carry > 0).map(c => ({ ...c, carry: +c.carry })).sort((a, b) => a.carry - b.carry);
+  const own = list.length >= 4;
+  const bag = own ? list : SAMPLE_CLUBS;
+  const irons = bag.filter(c => c.carry <= 200 && c.carry >= 80);
+  const usable = irons.length >= 4 ? irons : bag;
+  const base = rnd(usable[0].carry + 5, usable[usable.length - 1].carry - 5);
+  const cond = pick([
+    { wind: 0, elevation: 0, temp: 70, text: 'Calm, flat' },
+    { wind: rnd(8, 20), elevation: 0, temp: 70, text: null },
+    { wind: -rnd(8, 15), elevation: 0, temp: 70, text: null },
+    { wind: 0, elevation: rnd(8, 20), temp: 70, text: null },
+    { wind: 0, elevation: -rnd(8, 20), temp: 70, text: null },
+    { wind: 0, elevation: 0, temp: rnd(40, 50), text: null },
+  ]);
+  const parts = [];
+  if (cond.wind > 0) parts.push(`${cond.wind} mph into the wind`);
+  if (cond.wind < 0) parts.push(`${-cond.wind} mph downwind`);
+  if (cond.elevation > 0) parts.push(`green ${cond.elevation} yd uphill`);
+  if (cond.elevation < 0) parts.push(`green ${-cond.elevation} yd downhill`);
+  if (cond.temp < 60) parts.push(`${cond.temp}°F`);
+  const r = pickClub(base, usable, cond);
+  const i = usable.indexOf(r.pick);
+  const opts = [usable[i - 1], r.pick, usable[i + 1], usable[i + 2] || usable[i - 2]].filter(Boolean);
+  const uniq = [...new Set(opts)].slice(0, 4).sort((a, b) => a.carry - b.carry);
+  return {
+    id: 'club-' + base, cat: 'clubs', generated: true, sample: !own,
+    title: `${base} yd to the pin`,
+    situation: `${base} yd to a middle pin, fairway lie. ${cond.text || parts.join(', ')}.${own ? '' : ' (Sample distances: add your Arccos distances on the Course tab to make these yours.)'}`,
+    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', green: [150, 70, 44, 28], pin: [150, 70], ball: [150, 330], wind: cond.wind > 0 ? 'into' : cond.wind < 0 ? 'down' : null },
+    q: 'Which club?',
+    options: uniq.map(c => ({ text: `${c.club} (${c.carry} carry)`, ok: c === r.pick,
+      why: c === r.pick ? `Plays like about ${r.playsLike} yd. Your ${c.club} carries ${c.carry}, the shortest club that covers it.` : c.carry < r.playsLike ? `Carries ${c.carry}, short of the ${r.playsLike}-yd playing distance.` : `Carries ${c.carry}: more than you need for ${r.playsLike} yd.` })),
+    principle: 'Work out the "plays like" distance first: about 1% per mph into the wind, half that downwind, a yard per yard of elevation, and about 2 yd per 10°F below 70°F. Then pick the club that carries it.',
+  };
+}
+
+// Build a round of questions: mix fixed scenarios (least-recently-seen first) with club questions.
+export function buildRound(clubs, progress = {}, { n = 8, cat = 'all' } = {}) {
+  const seen = progress.seen || {};
+  let pool = SCENARIOS.filter(s => cat === 'all' || s.cat === cat);
+  pool = pool.map(s => ({ s, k: (seen[s.id] || 0) + Math.random() * 0.5 })).sort((a, b) => a.k - b.k).map(x => x.s);
+  const out = [];
+  const clubQs = cat === 'clubs' ? n : cat === 'all' ? Math.max(2, Math.round(n / 4)) : 0;
+  for (let i = 0; i < clubQs; i++) out.push(makeClubQuestion(clubs));
+  out.push(...pool.slice(0, n - out.length));
+  // shuffle questions and options
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out.map(q => ({ ...q, options: q.generated ? q.options : [...q.options].sort(() => Math.random() - 0.5) }));
+}

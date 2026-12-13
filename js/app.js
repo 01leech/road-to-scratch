@@ -1,6 +1,7 @@
 import { analyze } from './analysis.js';
 import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
 import * as store from './store.js';
+import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -38,6 +39,7 @@ function route() {
   else if (h === 'progress') renderProgress();
   else if (h === 'plan') renderPlan();
   else if (h === 'course') renderCourse();
+  else if (h === 'quiz') renderQuiz();
   else renderAnalyze();
   view.focus({ preventScroll: true });
   scrollTo(0, 0);
@@ -496,6 +498,82 @@ function renderCourse() {
     if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again: deletes all sessions, videos and stats'; return; }
     indexedDB.deleteDatabase('swing-lab'); location.hash = 'analyze'; location.reload();
   });
+}
+
+// ---------------- Strategy quiz ----------------
+let quizState = null;
+async function quizProgress() { return (await store.get('kv', 'quiz').catch(() => null)) || { answered: 0, correct: 0, byCat: {}, seen: {}, rounds: [] }; }
+
+async function renderQuiz() {
+  const prog = await quizProgress();
+  if (quizState && quizState.i < quizState.qs.length) return renderQuestion();
+  const pct = (c, a) => a ? Math.round(c / a * 100) + '%' : '–';
+  const cats = Object.entries(CATEGORIES);
+  const ownClubs = clubs.filter(c => +c.carry > 0).length >= 4;
+  view.innerHTML = `<h1>Strategy</h1>
+  <p class="muted">Course-management scenarios: which club, where to aim, when to attack and when to take your medicine. Each answer explains the thinking a tour caddie would use.</p>
+  <div class="kpis"><div class="kpi"><b>${pct(prog.correct, prog.answered)}</b><span>Strategy score</span></div><div class="kpi"><b>${prog.answered}</b><span>Questions answered</span></div><div class="kpi"><b>${prog.rounds.length}</b><span>Rounds played</span></div></div>
+  <section class="card"><h3>Start a round</h3>
+    <div class="opts"><label class="f">Topic<select id="qcat"><option value="all">Mixed (recommended)</option>${cats.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+    <label class="f">Questions<select id="qn"><option>5</option><option selected>8</option><option>12</option></select></label></div>
+    <p class="muted small">${ownClubs ? 'Club questions use your own carry distances from the Course tab.' : 'Club questions use sample distances until you add yours on the Course tab.'}</p>
+    <button class="btn primary" id="qgo">Start</button></section>
+  <section class="card"><h3>By topic</h3><div class="scroll"><table><thead><tr><th>Topic</th><th>Answered</th><th>Correct</th></tr></thead><tbody>
+    ${cats.map(([k, v]) => { const b = prog.byCat[k] || { a: 0, c: 0 }; return `<tr><td>${esc(v)}</td><td class="num">${b.a}</td><td class="num">${pct(b.c, b.a)} ${b.a >= 3 && b.c / b.a < 0.6 ? '<span class="tag warn">Study</span>' : ''}</td></tr>`; }).join('')}
+  </tbody></table></div></section>`;
+  $('#qgo').addEventListener('click', () => {
+    const qs = buildRound(clubs, prog, { n: +$('#qn').value, cat: $('#qcat').value });
+    if (!qs.length) return toast('No questions in that topic yet.');
+    quizState = { qs, i: 0, score: 0, answered: false, results: [] };
+    renderQuestion();
+  });
+}
+
+function renderQuestion() {
+  const st = quizState, q = st.qs[st.i];
+  view.innerHTML = `<div class="row" style="justify-content:space-between"><span class="muted small">Question ${st.i + 1} of ${st.qs.length} · ${esc(CATEGORIES[q.cat] || '')}</span><button class="btn small" id="qquit">End round</button></div>
+  <div class="progress"><i style="width:${st.i / st.qs.length * 100}%"></i></div>
+  <section class="card quiz">
+    <div class="qwrap"><div class="qmap">${holeSVG(q.hole)}</div>
+    <div class="qbody"><h2>${esc(q.title)}</h2><p>${esc(q.situation)}</p><h3>${esc(q.q)}</h3>
+      <div class="qopts">${q.options.map((o, i) => `<button class="qopt" data-i="${i}">${esc(o.text)}</button>`).join('')}</div>
+      <div id="qfb" aria-live="polite"></div></div></div>
+  </section>`;
+  $('#qquit').addEventListener('click', () => { quizState = null; renderQuiz(); });
+  view.querySelector('.qopts').addEventListener('click', async e => {
+    const b = e.target.closest('.qopt'); if (!b || st.answered) return;
+    st.answered = true;
+    const o = q.options[+b.dataset.i], right = q.options.find(x => x.ok);
+    view.querySelectorAll('.qopt').forEach((el, i) => { el.disabled = true; if (q.options[i].ok) el.classList.add('ok'); });
+    if (!o.ok) b.classList.add('bad');
+    if (o.ok) st.score++;
+    st.results.push({ id: q.id, cat: q.cat, ok: o.ok });
+    $('#qfb').innerHTML = `<div class="qfb ${o.ok ? 'ok' : 'bad'}"><b>${o.ok ? 'Correct.' : 'Not quite.'}</b> ${esc(o.why)}
+      ${o.ok ? '' : `<p><b>Better:</b> ${esc(right.text)}. ${esc(right.why)}</p>`}
+      <p class="qprin"><b>Principle:</b> ${esc(q.principle)}</p></div>
+      <button class="btn primary" id="qnext">${st.i + 1 < st.qs.length ? 'Next question' : 'See results'}</button>`;
+    $('#qnext').addEventListener('click', () => { st.i++; st.answered = false; st.i < st.qs.length ? renderQuestion() : finishRound(); });
+    $('#qnext').focus();
+    const prog = await quizProgress();
+    prog.answered++; if (o.ok) prog.correct++;
+    const c = prog.byCat[q.cat] ||= { a: 0, c: 0 }; c.a++; if (o.ok) c.c++;
+    if (!q.generated) prog.seen[q.id] = (prog.seen[q.id] || 0) + 1;
+    saveKV('quiz', prog);
+  });
+}
+
+async function finishRound() {
+  const st = quizState; quizState = null;
+  const prog = await quizProgress();
+  prog.rounds.push({ date: Date.now(), score: st.score, n: st.qs.length });
+  if (prog.rounds.length > 200) prog.rounds = prog.rounds.slice(-200);
+  await saveKV('quiz', prog);
+  const missed = st.results.filter(r => !r.ok);
+  const weak = [...new Set(missed.map(r => r.cat))].map(c => CATEGORIES[c]);
+  view.innerHTML = `<section class="card hero"><h1>${st.score} / ${st.qs.length}</h1><p>${st.score === st.qs.length ? 'Perfect round. You think like a tour caddie.' : st.score / st.qs.length >= 0.75 ? 'Solid course management. A few strokes still on the table.' : 'Good practice: these decisions are where amateurs give away the most shots.'}</p></section>
+  ${weak.length ? `<section class="card"><h3>Worth studying</h3><p>${esc(weak.join(', '))}</p></section>` : ''}
+  <div class="row"><button class="btn primary" id="qagain">Play another round</button><a class="btn" href="#plan">Back to plan</a></div>`;
+  $('#qagain').addEventListener('click', () => renderQuiz());
 }
 
 boot();
