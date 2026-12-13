@@ -215,24 +215,69 @@ export const SCENARIOS = [
 ];
 
 // ---------- Hole renderer ----------
-const COL = { rough: '#5E9C4C', fairway: '#7CC264', green: '#9BE07F', water: '#3B82C4', bunker: '#EAD9A6', trees: '#2F6B34', ob: '#fff' };
 const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Illustrated top-down hole, in the style of a yardage book / TV graphic: textured rough, striped fairway with a
+// first cut, shaded tree clusters, bunkers with lips, water with banks, green with a collar, aim lines from the ball.
+// Everything is drawn here (no map tiles), so it works offline. Same hole spec as before.
+let holeN = 0;
+const R = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+function blob(cx, cy, rx, ry, seed, k = 0.18, n = 14) { // irregular closed shape around an ellipse
+  const r = R(seed), pts = [];
+  for (let i = 0; i < n; i++) { const a = i / n * 2 * Math.PI, f = 1 + (r() - 0.5) * 2 * k; pts.push([cx + Math.cos(a) * rx * f, cy + Math.sin(a) * ry * f]); }
+  let d = '';
+  for (let i = 0; i < n; i++) { // smooth through midpoints
+    const p = pts[i], q = pts[(i + 1) % n], m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    d += i === 0 ? `M${m[0].toFixed(1)},${m[1].toFixed(1)}` : '';
+    const q2 = pts[(i + 1) % n], m2 = [(q2[0] + pts[(i + 2) % n][0]) / 2, (q2[1] + pts[(i + 2) % n][1]) / 2];
+    d += ` Q${q2[0].toFixed(1)},${q2[1].toFixed(1)} ${m2[0].toFixed(1)},${m2[1].toFixed(1)}`;
+  }
+  return d + 'Z';
+}
 
 export function holeSVG(h) {
   if (!h) return '';
-  let s = `<svg viewBox="0 0 300 400" class="hole" role="img" aria-label="Hole diagram"><rect width="300" height="400" fill="${COL.rough}"/>`;
-  if (h.fairway) s += `<path d="${h.fairway}" fill="${COL.fairway}"/>`;
-  for (const z of h.hazards || []) {
-    if (z.t === 'trees') for (const [x, y, r] of z.c) s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${COL.trees}" stroke="#1F4A24" stroke-width="2"/>`;
-    else if (z.t === 'bunker') s += `<ellipse cx="${z.e[0]}" cy="${z.e[1]}" rx="${z.e[2]}" ry="${z.e[3]}" fill="${COL.bunker}" stroke="#C9B57E" stroke-width="2"/>`;
-    else if (z.t === 'ob') s += `<line x1="${z.x}" y1="0" x2="${z.x}" y2="400" stroke="#fff" stroke-width="3" stroke-dasharray="6 8"/><text x="${z.x + 6}" y="200" fill="#fff" font-size="13" font-weight="700">OB</text>`;
-    else s += `<path d="${z.d}" fill="${COL.water}"/>`;
+  const id = 'h' + (++holeN);
+  const u = k => `url(#${id}${k})`;
+  let s = `<svg viewBox="0 0 300 400" class="hole" role="img" aria-label="Hole diagram"><defs>
+<filter id="${id}n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="3"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0.08  0 0 0 0 0  0 0 0 0.55 0"/><feComposite in2="SourceGraphic" operator="in"/></filter>
+<filter id="${id}sh" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur in="SourceAlpha" stdDeviation="2.2"/><feOffset dx="3" dy="4"/><feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="${id}in"><feGaussianBlur in="SourceAlpha" stdDeviation="2"/><feOffset dx="-1.5" dy="-2"/><feComposite in2="SourceAlpha" operator="arithmetic" k2="-1" k3="1" result="i"/><feFlood flood-color="#000" flood-opacity="0.35"/><feComposite in2="i" operator="in"/><feComposite in2="SourceGraphic" operator="over"/></filter>
+<pattern id="${id}st" width="300" height="24" patternUnits="userSpaceOnUse"><rect width="300" height="12" fill="#86C66A"/><rect y="12" width="300" height="12" fill="#79BB5E"/></pattern>
+<pattern id="${id}gs" width="300" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-30)"><rect width="300" height="5" fill="#A6E38A"/><rect y="5" width="300" height="5" fill="#98D97C"/></pattern>
+<radialGradient id="${id}sand" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#F6EBC8"/><stop offset="0.7" stop-color="#E7D3A0"/><stop offset="1" stop-color="#CDB37A"/></radialGradient>
+<linearGradient id="${id}wat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2E78B8"/><stop offset="1" stop-color="#1D5A92"/></linearGradient>
+<radialGradient id="${id}tree" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#4C8F3E"/><stop offset="0.6" stop-color="#2F6A2C"/><stop offset="1" stop-color="#1F4D20"/></radialGradient>
+<radialGradient id="${id}vig" cx="50%" cy="50%" r="75%"><stop offset="0.65" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.35"/></radialGradient>
+<clipPath id="${id}fw"><path d="${h.fairway || ''}"/></clipPath>
+</defs>
+<rect width="300" height="400" fill="#4F8A3F"/><rect width="300" height="400" fill="#4F8A3F" filter="${u('n')}"/>`;
+  if (h.fairway) s += `<path d="${h.fairway}" fill="none" stroke="#5E9C4A" stroke-width="16" stroke-linejoin="round"/>` // first cut
+    + `<path d="${h.fairway}" fill="${u('st')}" filter="${u('in')}"/>`;
+  if (h.ball && h.ball[1] > 365) { const [x, y] = h.ball; s += `<rect x="${x - 26}" y="${y - 12}" width="52" height="30" rx="6" fill="#8ACB6E" stroke="#6FAF55" stroke-width="2" filter="${u('sh')}"/><circle cx="${x - 16}" cy="${y - 4}" r="2.6" fill="#fff"/><circle cx="${x + 16}" cy="${y - 4}" r="2.6" fill="#fff"/>`; } // tee box
+  let seed = 7;
+  const water = [], bunkers = [], trees = [], ob = [];
+  for (const z of h.hazards || []) (z.t === 'trees' ? trees : z.t === 'bunker' ? bunkers : z.t === 'ob' ? ob : water).push(z);
+  for (const z of water) s += `<path d="${z.d}" fill="none" stroke="#3E6E33" stroke-width="7" stroke-linejoin="round"/><path d="${z.d}" fill="${u('wat')}" filter="${u('in')}"/><path d="${z.d}" fill="none" stroke="#8EC5EA" stroke-width="1.2" stroke-opacity="0.7"/>`;
+  if (h.green) {
+    const [gx, gy, rx, ry] = h.green;
+    s += `<path d="${blob(gx, gy, rx + 6, ry + 6, 11, 0.08)}" fill="#6FB257" filter="${u('sh')}"/><path d="${blob(gx, gy, rx, ry, 11, 0.08)}" fill="${u('gs')}"/>`;
   }
-  if (h.green) s += `<ellipse cx="${h.green[0]}" cy="${h.green[1]}" rx="${h.green[2]}" ry="${h.green[3]}" fill="${COL.green}" stroke="#6FBF55" stroke-width="2"/>`;
-  if (h.pin) s += `<line x1="${h.pin[0]}" y1="${h.pin[1]}" x2="${h.pin[0]}" y2="${h.pin[1] - 22}" stroke="#222" stroke-width="2"/><path d="M${h.pin[0]} ${h.pin[1] - 22} l12 5 l-12 5z" fill="#F5C518"/><circle cx="${h.pin[0]}" cy="${h.pin[1]}" r="3" fill="#222"/>`;
-  if (h.ball) s += `<circle cx="${h.ball[0]}" cy="${h.ball[1]}" r="6" fill="#fff" stroke="#222" stroke-width="1.5"/>`;
-  for (const [x, y, l] of h.targets || []) s += `<circle cx="${x}" cy="${y}" r="12" fill="#0E3B2C" stroke="#fff" stroke-width="2"/><text x="${x}" y="${y + 5}" text-anchor="middle" fill="#fff" font-size="14" font-weight="800">${escTxt(l)}</text>`;
-  if (h.wind) s += `<g transform="translate(250 360)"><path d="M0 ${h.wind === 'into' ? -18 : 18} L0 ${h.wind === 'into' ? 18 : -18} M-7 ${h.wind === 'into' ? 10 : -10} L0 ${h.wind === 'into' ? 18 : -18} L7 ${h.wind === 'into' ? 10 : -10}" stroke="#fff" stroke-width="3" fill="none"/><text x="0" y="34" text-anchor="middle" fill="#fff" font-size="11" font-weight="700">WIND</text></g>`;
+  for (const z of bunkers) { const [x, y, rx, ry] = z.e; s += `<path d="${blob(x, y, rx, ry, seed += 5, 0.22)}" fill="${u('sand')}" stroke="#F8F1DA" stroke-width="1.6" filter="${u('in')}"/>`; }
+  for (const z of trees) for (const [x, y, r] of z.c) {
+    s += `<g filter="${u('sh')}">`;
+    const rr = R(seed += 3);
+    for (let k = 0; k < 4; k++) { const a = rr() * 6.28, d = r * 0.35 * rr(); s += `<circle cx="${(x + Math.cos(a) * d).toFixed(1)}" cy="${(y + Math.sin(a) * d).toFixed(1)}" r="${(r * (0.6 + 0.25 * rr())).toFixed(1)}" fill="${u('tree')}"/>`; }
+    s += `</g>`;
+  }
+  for (const z of ob) { s += `<line x1="${z.x}" y1="0" x2="${z.x}" y2="400" stroke="#fff" stroke-width="1.5" stroke-opacity="0.6"/>`; for (let y = 12; y < 400; y += 26) s += `<rect x="${z.x - 2}" y="${y}" width="4" height="9" rx="1" fill="#fff" stroke="#333" stroke-width="0.5"/>`; s += `<rect x="${z.x + 5}" y="188" width="26" height="16" rx="4" fill="#fff"/><text x="${z.x + 18}" y="200" text-anchor="middle" fill="#B91C1C" font-size="11" font-weight="800" font-family="system-ui,sans-serif">OB</text>`; }
+  // aim lines from the ball to each target
+  if (h.ball) for (const [x, y] of h.targets || []) s += `<line x1="${h.ball[0]}" y1="${h.ball[1]}" x2="${x}" y2="${y}" stroke="#fff" stroke-width="1.6" stroke-dasharray="5 5" stroke-opacity="0.85"/>`;
+  if (h.pin) { const [x, y] = h.pin; s += `<ellipse cx="${x + 9}" cy="${y + 2}" rx="10" ry="2.2" fill="#000" opacity="0.25"/><circle cx="${x}" cy="${y}" r="3.2" fill="#1b1b1b" stroke="#fff" stroke-width="0.8"/><line x1="${x}" y1="${y}" x2="${x}" y2="${y - 26}" stroke="#F8FAFC" stroke-width="2"/><path d="M${x} ${y - 26} l14 5 l-14 5z" fill="#E11D48"/>`; }
+  if (h.ball) s += `<circle cx="${h.ball[0] + 1.5}" cy="${h.ball[1] + 2}" r="5.5" fill="#000" opacity="0.3"/><circle cx="${h.ball[0]}" cy="${h.ball[1]}" r="5.5" fill="#fff" stroke="#9CA3AF" stroke-width="0.8"/>`;
+  for (const [x, y, l] of h.targets || []) s += `<g filter="${u('sh')}"><circle cx="${x}" cy="${y}" r="12" fill="#F5C518" stroke="#0E3B2C" stroke-width="2.5"/></g><text x="${x}" y="${y + 4.5}" text-anchor="middle" fill="#0E3B2C" font-size="13" font-weight="900" font-family="system-ui,sans-serif">${escTxt(l)}</text>`;
+  s += `<rect width="300" height="400" fill="${u('vig')}" pointer-events="none"/>`;
+  if (h.wind) { const up = h.wind === 'into'; s += `<g transform="translate(262 362)"><circle r="26" fill="#0B1F17" fill-opacity="0.78" stroke="#fff" stroke-opacity="0.5"/><path d="M0 12 L0 -12 M-6 -5 L0 -12 L6 -5" stroke="#F5C518" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(${up ? 180 : 0})"/><text y="21" text-anchor="middle" fill="#fff" font-size="7.5" font-weight="800" letter-spacing="1" font-family="system-ui,sans-serif">WIND</text></g>`; }
   return s + '</svg>';
 }
 

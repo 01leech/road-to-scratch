@@ -4,16 +4,17 @@ import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
 import * as anim from './anim.js';
+import * as i18n from './i18n.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-b';
+export const VERSION = '2026.12.14-c';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); };
-const fmtDate = ts => new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const fmtDate = ts => new Date(ts).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric', year: 'numeric' });
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 let settings = { handed: 'right', quality: 'full', saveVideo: true, view: 'auto', club: '7-iron' };
@@ -37,6 +38,9 @@ async function boot() {
   new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
   window.addEventListener('hashchange', route);
   route();
+  i18n.start().catch(e => console.error(e));
+  const lp = $('#lang'); lp.value = i18n.lang;
+  lp.addEventListener('change', () => i18n.setLang(lp.value));
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // Always look for a new version on open; when one takes over, reload once so the new code runs.
     const hadController = !!navigator.serviceWorker.controller;
@@ -168,7 +172,7 @@ async function run(files) {
   }, 5000);
   const { openVideo, closeVideo, trackVideo, grabFrame } = await import('./pose.js');
   const id = uid();
-  const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, club: settings.club,
+  const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club: settings.club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
     store.persist();
@@ -468,7 +472,7 @@ function renderProgress() {
     pm.innerHTML = keys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('');
     if (keys.includes(cur)) pm.value = cur;
     const k = pm.value;
-    lineChart($('#trend'), list.map(s => ({ x: new Date(s.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), y: s.summary[k]?.mean })), METRIC_INFO[k] || {});
+    lineChart($('#trend'), list.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[k]?.mean })), METRIC_INFO[k] || {});
     $('#trendNote').textContent = list.length < 2 ? 'Film the same angle again after some practice to see a trend.' : 'Shaded band = target range.';
   };
   $('#pv').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { pv = b.dataset.v; draw(); } });
