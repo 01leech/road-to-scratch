@@ -1,0 +1,29 @@
+# Golf Analysis: Road to Scratch
+
+The owner is a golfer working toward a scratch handicap. This repo is **Swing Lab**, an installable web app (PWA)
+that analyzes golf swing videos on the device and turns the results into a practice plan, together with
+on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos rangefinder).
+
+## How the app works
+- `js/pose.js`: MediaPipe Pose Landmarker (vendored in `lib/`, models in `models/`) runs per video frame in the browser.
+- `js/analysis.js`: finds swings (address/top/impact/finish), computes metrics, and `diagnose()` turns them into faults.
+  Pure functions; no DOM. Distances are in torso lengths (TL) so they don't depend on camera distance.
+- `js/coach.js`: fault library (`FAULTS`), priorities that blend faults with Arccos stats, weekly plan, club picker.
+- `js/app.js`: hash-routed screens (#analyze, #session-<id>, #progress, #plan, #course). `js/store.js`: IndexedDB.
+- No build step and no dependencies at runtime. Serve the folder statically (`python3 -m http.server`).
+
+## Rules
+- Everything stays on the user's device. No analytics, no uploads, no third-party requests at runtime.
+- Arccos has no public API: never scrape it or use private endpoints. Stats are entered by the user.
+- Be honest about what one 2D camera can measure. Label estimates as estimates.
+- Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
+- Values shown in HTML go through `esc()`.
+- Test the engine with `node test/synthetic.mjs`; test screens with Playwright against a local server.
+- Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
+
+## Agents (in .claude/agents)
+- `golf-coach`: PGA-Tour-level coach. Reads sessions/metrics/Arccos stats, decides what to fix, owns `js/coach.js` content and fault thresholds.
+- `app-pm`: product manager. Owns `docs/ROADMAP.md`, writes specs, decides what to build next and in what order.
+- `ux-designer`: owns look and usability (`css/`, markup in `js/app.js`, `index.html`), checks screens on a phone-sized viewport.
+- `cv-engineer`: owns measurement accuracy (`js/analysis.js`, `js/pose.js`).
+- `qa-tester`: verifies changes end to end before they ship.
