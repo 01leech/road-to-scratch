@@ -18,7 +18,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`; test screens with Playwright against a local server.
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
 ## Agents (in .claude/agents)

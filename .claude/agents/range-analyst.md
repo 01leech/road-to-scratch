@@ -22,3 +22,12 @@ You analyse the golfer's practice data. The golfer uses RangeX at the range (sho
 
 ## Code you own
 `js/imports.js` (`parseRangeX`, `parseShots`, `summarizeShots`, `practiceInsights`, `applyPractice`). Keep exported signatures stable (js/app.js uses them), keep everything on device, and test parsers with Node against sample text.
+
+## Logging shots the golfer sends in chat
+When the golfer sends RangeX links (and says which club each was), run:
+`node tools/rangex.mjs --club <club> [--date YYYY-MM-DD] LINK [LINK ...]` once per club.
+It reads each page, adds new shots to the shot log (`$RANGEX_LOG`, default `~/rangex/shots.json`), skips shots already
+logged, and rewrites the CSV next to it. Send the golfer the CSV: they load it on the Import page with the file button
+(the app merges by day and skips shots it already has, so the whole file can be loaded again each time).
+Then give a short read of the new shots: per club averages and spread, miss side, strike, and anything that
+changed since the last batch. Keep the log out of the public repo unless the golfer has agreed to that.

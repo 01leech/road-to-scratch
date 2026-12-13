@@ -84,11 +84,15 @@ export function parseRangeX(text, club = '') {
     cur[key] = +v.toFixed(key === 'smash' ? 2 : 1);
   }
   flush();
+  for (const sh of shots) sh.id = shotId(sh);
   return { shots, units };
 }
 
 // ---------------- Shot tables ----------------
 const COLS = [
+  ['id', /^(shot id|shot_id|id)$/i],
+  ['date', /^(date|day|session date)$/i],
+  ['link', /^(link|url|share link)$/i],
   ['club', /^(club|club type|club name|clubs?)$/i],
   ['carry', /carry(?! side| dev| lat)/i],
   ['total', /^(total|total distance|distance|total dist)/i],
@@ -96,15 +100,62 @@ const COLS = [
   ['ballSpeed', /ball\s*speed/i],
   ['clubSpeed', /(club(head)?\s*speed|swing\s*speed|head\s*speed)/i],
   ['smash', /smash/i],
-  ['launch', /^(launch|launch angle|vla|vert(ical)? launch)/i],
   ['launchDir', /(launch dir|hla|horiz(ontal)? launch)/i],
+  ['launch', /^(launch|launch angle|vla|vert(ical)? launch)/i],
   ['spin', /(spin rate|total spin|back ?spin|^spin$)/i],
   ['spinAxis', /spin axis/i],
+  ['faceToPath', /face to path|^ftp$/i],
+  ['dynLoft', /dyn(amic|\.)? ?loft/i],
   ['path', /(club )?path/i],
   ['face', /(face angle|face to target|^face$)/i],
   ['attack', /(attack|aoa)/i],
   ['height', /(height|apex|peak)/i],
 ];
+
+const TEXT_COLS = new Set(['club', 'id', 'date', 'link']);
+
+// A stable id from the numbers, so pasting the same shot twice is caught.
+export function shotId(s) {
+  return 'x' + ['ballSpeed', 'spin', 'carry', 'total', 'path', 'face', 'clubSpeed', 'launch'].map(k => Number.isFinite(s[k]) ? s[k] : '').join('|');
+}
+
+// Local calendar day, YYYY-MM-DD.
+export function dayKey(ts) { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+
+// Add shots to the practice sessions: one session per day (shots with a date column go to that day,
+// others to today), joined onto an existing session with the same day and name, skipping shots already stored.
+export function mergeRange(sessions, shots, { name = '', now = Date.now(), uid = () => Math.random().toString(36).slice(2, 10) } = {}) {
+  const out = sessions.map(r => ({ ...r, shots: r.shots.slice() }));
+  const seen = new Set(out.flatMap(r => r.shots.map(s => s.id || shotId(s))));
+  let added = 0, dupes = 0;
+  const groups = {};
+  for (const sh of shots) {
+    const s = { ...sh }; s.id ||= shotId(s);
+    if (seen.has(s.id)) { dupes++; continue; }
+    seen.add(s.id);
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s.date || '');
+    const day = m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : dayKey(now);
+    delete s.date;
+    (groups[day] ||= []).push(s);
+  }
+  for (const [day, list] of Object.entries(groups)) {
+    const [y, mo, d] = day.split('-').map(Number);
+    const date = day === dayKey(now) ? now : new Date(y, mo - 1, d, 12).getTime();
+    const nm = (name || 'Practice ' + new Date(date).toLocaleDateString()).slice(0, 60);
+    let ses = out.find(r => dayKey(r.date) === day && r.name === nm);
+    if (!ses) out.push(ses = { id: uid(), date, name: nm, shots: [] });
+    ses.shots.push(...list); added += list.length;
+  }
+  return { sessions: out, added, dupes };
+}
+
+const CSV_COLS = ['date', 'club', 'carry', 'total', 'side', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'launchDir', 'spin', 'spinAxis', 'attack', 'path', 'face', 'faceToPath', 'dynLoft', 'height', 'id', 'link'];
+const CSV_HEAD = { date: 'Date', club: 'Club', carry: 'Carry', total: 'Total', side: 'Offline', ballSpeed: 'Ball Speed', clubSpeed: 'Club Speed', smash: 'Smash', launch: 'Launch', launchDir: 'Launch Dir', spin: 'Spin Rate', spinAxis: 'Spin Axis', attack: 'Attack', path: 'Club Path', face: 'Face Angle', faceToPath: 'Face to Path', dynLoft: 'Dyn Loft', height: 'Height', id: 'Shot ID', link: 'Link' };
+// Shots -> CSV that parseShots reads back (yards, mph, right = positive).
+export function toCSV(shots) {
+  const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+  return [CSV_COLS.map(k => CSV_HEAD[k]).join(','), ...shots.map(s => CSV_COLS.map(k => q(s[k])).join(','))].join('\n') + '\n';
+}
 
 function splitRow(line, delim) {
   if (delim === ',') { // simple CSV with quotes
@@ -140,7 +191,8 @@ export function parseShots(text, club = '') {
     const c = splitRow(line, delim);
     if (c.length < 2) continue;
     const s = {};
-    for (const [k, i] of Object.entries(mapped)) s[k] = k === 'club' ? (c[i] || '').trim() : k === 'side' || k === 'path' || k === 'face' || k === 'launchDir' ? sideVal(c[i]) : num(c[i]);
+    for (const [k, i] of Object.entries(mapped)) s[k] = TEXT_COLS.has(k) ? (c[i] || '').trim() : SIGNED.has(k) ? sideVal(c[i]) : num(c[i]);
+    for (const k of TEXT_COLS) if (k !== 'club' && !s[k]) delete s[k];
     if (!s.club) s.club = lastClub; else lastClub = s.club;
     if (/avg|average|mean|total|std|dev/i.test(s.club)) continue; // summary rows
     s.club = normClub(s.club || 'Unknown');

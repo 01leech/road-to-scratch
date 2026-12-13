@@ -547,7 +547,7 @@ function renderData() {
 
   <section class="card"><h2>2. Practice numbers (RangeX, launch monitors)</h2>
     <details><summary>What to paste</summary>
-      <p class="muted small"><b>RangeX:</b> open a shot's share link, select all the text on the page, copy, and paste it here (you can paste several shots one after another). Enter the club first: the shot page doesn't say which club it was.</p><p class="muted small">From any other launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
+      <p class="muted small"><b>RangeX:</b> open a shot's share link, select all the text on the page, copy, and paste it here, then Save shots. Enter the club first: the shot page doesn't say which club it was. Shots saved on the same day go into one session, and a shot saved twice is skipped, so you can add them one at a time. A shot file Claude made for you (CSV) loads with the file button below.</p><p class="muted small">From any other launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
       <ul>
         <li><b>Needed:</b> Club and Carry (or Total).</li>
         <li><b>Very useful:</b> Offline/side (dispersion), Club path and Face angle (confirms or rules out an over-the-top move), Ball speed and Club speed (strike quality via smash factor), Attack angle.</li>
@@ -606,11 +606,16 @@ function renderData() {
     if (r.error) { $('#rgOut').innerHTML = `<p class="qfb bad">${esc(r.error)}</p>`; return; }
     pendingShots = r.shots;
     const cols = Object.keys(r.mapped).join(', ');
-    $('#rgOut').innerHTML = `<h3>Found ${r.shots.length} shots</h3><p class="muted small">${r.source === 'rangex' ? `Read as RangeX shot page${r.units && r.units.length === 'm' ? ' (metres converted to yards)' : ''}.${r.shots.some(s => s.club === 'Unknown') ? ' Enter the club above and press Read again so it counts toward that club.' : ''}` : `Columns recognised: ${esc(cols)}`}</p>${shotTable(summarizeShots(r.shots))}<p></p><button class="btn primary" id="rgSave">Save practice session</button>`;
+    $('#rgOut').innerHTML = `<h3>Found ${r.shots.length} shots</h3><p class="muted small">${r.source === 'rangex' ? `Read as RangeX shot page${r.units && r.units.length === 'm' ? ' (metres converted to yards)' : ''}.${r.shots.some(s => s.club === 'Unknown') ? ' Enter the club above and press Read again so it counts toward that club.' : ''}` : `Columns recognised: ${esc(cols)}`}</p>${shotTable(summarizeShots(r.shots))}<p></p><button class="btn primary" id="rgSave">Save shots</button>`;
     $('#rgSave').addEventListener('click', async () => {
-      rangeSessions.push({ id: uid(), date: Date.now(), name: $('#rgName').value.trim().slice(0, 60) || 'Practice ' + new Date().toLocaleDateString(), shots: pendingShots });
+      const m = imp.mergeRange(rangeSessions, pendingShots, { name: $('#rgName').value.trim(), uid });
+      rangeSessions = m.sessions;
       await saveKV('range', rangeSessions);
-      toast('Practice session saved'); renderData();
+      const keep = { name: $('#rgName').value, club: $('#rgClub').value };
+      toast(m.added ? `Saved ${m.added} shot${m.added > 1 ? 's' : ''}${m.dupes ? ` (${m.dupes} already saved, skipped)` : ''}` : 'Those shots were already saved');
+      renderData();
+      $('#rgName').value = keep.name; $('#rgClub').value = keep.club; // ready for the next shot
+      $('#rgText')?.scrollIntoView({ block: 'center' });
     });
   });
   view.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
