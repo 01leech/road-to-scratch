@@ -2,6 +2,7 @@ import { analyze } from './analysis.js';
 import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
+import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -13,6 +14,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 let settings = { handed: 'right', quality: 'full', saveVideo: true, view: 'auto', club: '7-iron' };
 let stats = {}, clubs = DEFAULT_CLUBS.map(c => ({ ...c }));
 let sessions = [];
+let rangeSessions = [];
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
 
@@ -22,6 +24,7 @@ async function boot() {
     stats = (await store.get('kv', 'stats')) || {};
     clubs = (await store.get('kv', 'clubs')) || clubs;
     sessions = (await store.all('sessions')).sort((a, b) => b.date - a.date);
+    rangeSessions = (await store.get('kv', 'range')) || [];
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
   window.addEventListener('hashchange', route);
   route();
@@ -33,13 +36,14 @@ const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
 
 function route() {
   const h = location.hash.slice(1) || 'analyze';
-  const tab = h.startsWith('session-') ? 'progress' : h;
+  const tab = h.startsWith('session-') ? 'progress' : h === 'data' ? 'course' : h;
   document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
   if (h.startsWith('session-')) renderSession(h.slice(8));
   else if (h === 'progress') renderProgress();
   else if (h === 'plan') renderPlan();
   else if (h === 'course') renderCourse();
   else if (h === 'quiz') renderQuiz();
+  else if (h === 'data') renderData();
   else renderAnalyze();
   view.focus({ preventScroll: true });
   scrollTo(0, 0);
@@ -200,7 +204,7 @@ async function renderSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
   const prev = sessions.find(x => x.view === s.view && x.date < s.date);
-  const prios = priorities(s.faults, stats, s.handed);
+  const prios = applyPractice(priorities(s.faults, stats, s.handed), practiceInsights(rangeSessions, s.handed).boosts);
   const top = prios[0];
   const S = s.summary;
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
@@ -296,6 +300,7 @@ async function mountPlayer(s, swIdx) {
   const wrap = $('#playerWrap'); if (!wrap) return;
   const sw = s.swings[swIdx], clip = s.clips[sw.clip];
   const file = liveClips.get(clip.key) || await store.get('videos', clip.key).catch(() => null);
+  if (!wrap.isConnected) return;
   if (!file) {
     wrap.innerHTML = sw.shots?.top ? `<p class="muted small">The video wasn't kept on this device, so here are the key frames.</p><div class="strip">${['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k}" src="${sw.shots[k]}"><figcaption>${k}</figcaption></figure>`).join('')}</div>` : '<p class="muted">Video not kept on this device.</p>';
     return;
@@ -303,6 +308,7 @@ async function mountPlayer(s, swIdx) {
   const poseRec = await store.get('poses', clip.key).catch(() => null);
   const frames = poseRec ? store.unpackFrames(poseRec.frames) : [];
   const { drawSkeleton, drawPath } = await import('./pose.js');
+  if (!wrap.isConnected) return; // user left the report while the video was loading
   wrap.innerHTML = `<div class="player"><video playsinline muted loop></video><canvas></canvas></div>
     <div class="controls">
       <div class="seg" id="spd" role="group" aria-label="Playback speed"><button data-r="1" aria-pressed="false" aria-label="Full speed">1×</button><button data-r="0.5" aria-pressed="false" aria-label="Half speed">½×</button><button data-r="0.25" class="on" aria-pressed="true" aria-label="Quarter speed">¼×</button><button data-r="0.1" aria-pressed="false" aria-label="One tenth speed">⅒×</button></div>
@@ -410,13 +416,15 @@ function renderPlan() {
   const latest = ['dtl', 'fo'].map(v => sessions.find(s => s.view === v)).filter(Boolean);
   const faults = [];
   for (const s of latest) for (const f of s.faults) if (!faults.some(x => x.id === f.id)) faults.push(f);
-  const prios = priorities(faults, stats, settings.handed);
+  const practice = practiceInsights(rangeSessions, settings.handed);
+  const prios = applyPractice(priorities(faults, stats, settings.handed), practice.boosts);
   const notes = courseInsights(stats);
   const plan = practicePlan(prios, stats, 3);
   view.innerHTML = `<h1>Your plan</h1>
   <p class="muted">Built from your latest ${latest.map(s => s.view === 'fo' ? 'face-on' : 'down-the-line').join(' and ') || ''} analysis${notes.length ? ' and your course stats' : ''}.</p>
   ${!latest.length ? '<div class="card"><p>Analyse a swing first and your priorities appear here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>' : ''}
-  ${notes.length ? `<section class="card"><h3>Where your strokes go</h3><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></section>` : `<section class="card"><h3>Add your Arccos stats</h3><p class="muted">Enter your strokes gained and miss pattern on the Course tab so your plan balances swing work against short game and putting.</p><a class="btn small" href="#course">Add stats</a></section>`}
+  ${notes.length ? `<section class="card"><h3>Where your strokes go</h3><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></section>` : `<section class="card"><h3>Add your Arccos stats</h3><p class="muted">Enter your strokes gained and miss pattern on the Course tab so your plan balances swing work against short game and putting.</p><a class="btn small" href="#data">Import Arccos stats</a></section>`}
+  ${practice.notes.length ? `<section class="card"><h3>From your practice data</h3><ul>${practice.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul><a class="btn small" href="#data">Manage practice data</a></section>` : `<section class="card"><h3>Add practice numbers</h3><p class="muted">Paste your range or launch-monitor shots (RangeX or similar) so club path, face, strike and dispersion count toward your priorities.</p><a class="btn small" href="#data">Import practice data</a></section>`}
   ${prios.length ? `<section class="card"><h3>Priorities</h3>${prios.map((p, i) => `<details ${i === 0 ? 'open' : ''}><summary>${i + 1}. ${esc(FAULTS[p.id]?.name || p.id)}</summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${p.why.length ? `<p><b>Course link:</b> ${esc(p.why.join('; '))}.</p>` : ''}${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${prios.length ? `<section class="card"><h3>This week: 3 practice sessions</h3>${plan.map(d => `<div class="plan-day"><b>Session ${d.day} · about ${d.blocks.reduce((a, b) => a + b.mins, 0)} min</b><ul>${d.blocks.map(b => `<li>${b.mins} min: ${esc(b.text)}</li>`).join('')}</ul></div>`).join('')}</section>` : ''}
   <section class="card"><h3>Fault library</h3><p class="muted small">Every fault Swing Lab can detect, with the full fix.</p>${Object.keys(FAULTS).map(id => `<details><summary>${esc(FAULTS[id].name)} <span class="tag">${FAULTS[id].view === 'fo' ? 'Face on' : FAULTS[id].view === 'dtl' ? 'Down the line' : 'Any angle'}</span></summary>${fixHTML(id)}</details>`).join('')}</section>`;
@@ -425,6 +433,7 @@ function renderPlan() {
 // ---------------- Course (Arccos) ----------------
 function renderCourse() {
   view.innerHTML = `<h1>On the course</h1>
+  <a class="btn primary" href="#data" style="margin-bottom:16px">Import Arccos &amp; practice data</a>
   <section class="grid">
   <div class="card"><h3>Club picker</h3><p class="muted small">Enter the distance from your rangefinder. Uses your Arccos Smart Distances below.</p>
     <div class="opts"><label class="f">Distance (yd)<input id="cp-d" type="number" inputmode="numeric" placeholder="150"></label>
@@ -498,6 +507,125 @@ function renderCourse() {
     if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again: deletes all sessions, videos and stats'; return; }
     indexedDB.deleteDatabase('swing-lab'); location.hash = 'analyze'; location.reload();
   });
+}
+
+// ---------------- Import: Arccos + practice data ----------------
+const ARCCOS_GUIDE = [
+  ['Strokes Gained overview', 'Your handicap and strokes gained for Driving, Approach, Short Game (chipping) and Putting. This is the most important one: it decides how your plan splits time between swing and short game.'],
+  ['Driving', 'Fairways hit %, missed left %, missed right %, and average driving distance. The miss pattern tells the coach which way your swing fault sends the ball.'],
+  ['Approach', 'Greens in regulation (GIR) %.'],
+  ['Short game', 'Up & down (scrambling) %.'],
+  ['Putting', 'Putts per round.'],
+  ['Smart Distance (club distances)', 'Each club with its distance. Used by the club picker and the Strategy quiz.'],
+];
+
+let pendingArccos = null, pendingShots = null;
+
+function renderData() {
+  const ins = practiceInsights(rangeSessions, settings.handed);
+  view.innerHTML = `<h1>Import your data</h1>
+  <p class="muted">Paste numbers from Arccos and from your practice sessions. Swing Lab checks what it found before saving, then uses it in your priorities, plan, club picker and quiz. Everything stays on this device.</p>
+
+  <section class="card"><h2>1. Arccos stats</h2>
+    <details><summary>What to copy from Arccos</summary>
+      <p class="muted small">The Arccos web dashboard is usually easiest for copying text; in the phone app you can type the numbers in instead. Section names can differ slightly between versions. Copy any of these, in any order, and paste them all in one go:</p>
+      <ol>${ARCCOS_GUIDE.map(([t, d]) => `<li><b>${esc(t)}:</b> ${esc(d)}</li>`).join('')}</ol>
+      <p class="muted small">Simple lines also work, e.g. <code>Putting -0.8</code>, <code>Fairways hit 52%</code>, <code>7i 154</code>.</p>
+    </details>
+    <textarea id="arcText" rows="7" placeholder="Handicap 8.4&#10;Driving -1.2&#10;Approach -0.6&#10;Short game 0.3&#10;Putting -0.4&#10;Fairways hit 48%&#10;Missed right 38%&#10;Driver 252&#10;7i 154"></textarea>
+    <div class="row"><button class="btn primary" id="arcRead">Read Arccos data</button></div>
+    <div id="arcOut"></div>
+  </section>
+
+  <section class="card"><h2>2. Practice numbers (RangeX, launch monitors)</h2>
+    <details><summary>What to paste</summary>
+      <p class="muted small">From RangeX, or any launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
+      <ul>
+        <li><b>Needed:</b> Club and Carry (or Total).</li>
+        <li><b>Very useful:</b> Offline/side (dispersion), Club path and Face angle (confirms or rules out an over-the-top move), Ball speed and Club speed (strike quality via smash factor), Attack angle.</li>
+        <li>Left/right can be signed numbers or values like <code>12 L</code> / <code>8 R</code>.</li>
+      </ul>
+    </details>
+    <div class="opts"><label class="f">Session name<input id="rgName" placeholder="Range, Tuesday"></label><label class="f">Or load a CSV file<input id="rgFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label></div>
+    <textarea id="rgText" rows="7" placeholder="Club, Carry, Total, Offline, Ball Speed, Club Speed, Club Path, Face Angle&#10;7i, 152, 160, 5 R, 112, 84, -3.1, -0.5&#10;7i, 148, 155, 12 R, 110, 84, -4.0, 1.0"></textarea>
+    <div class="row"><button class="btn primary" id="rgRead">Read practice data</button></div>
+    <div id="rgOut"></div>
+  </section>
+
+  <section class="card"><h2>3. Practice swing videos</h2>
+    <p>Save the swing videos from RangeX (or your camera roll) to your phone, then analyse them on the Analyze tab. Set the camera angle if the app can't tell, and analyse videos from one session together.</p>
+    <a class="btn" href="#analyze">Go to Analyze</a>
+  </section>
+
+  <section class="card"><h2>Your practice sessions</h2>
+    ${rangeSessions.length ? `<div class="list">${rangeSessions.slice().reverse().map(r => `<div class="sess" style="display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)"><span><b>${esc(r.name)}</b><br><span class="muted small">${fmtDate(r.date)} · ${r.shots.length} shots · ${esc([...new Set(r.shots.map(s => s.club))].join(', '))}</span></span><button class="btn small danger" data-del="${esc(r.id)}">Delete</button></div>`).join('')}</div>
+      ${ins.summary ? `<h3 style="margin-top:14px">${rangeSessions.length > 1 ? `Last ${Math.min(5, rangeSessions.length)} sessions` : 'This session'} by club</h3>${shotTable(ins.summary)}
+      <div class="row" style="margin-top:10px"><button class="btn small" id="fillClubs">Fill missing club distances from practice</button></div>` : ''}
+      ${ins.notes.length ? `<h3 style="margin-top:14px">What your practice data says</h3><ul>${ins.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`
+      : '<p class="muted">No practice sessions imported yet.</p>'}
+  </section>`;
+
+  $('#arcRead').addEventListener('click', () => {
+    const r = parseArccos($('#arcText').value);
+    pendingArccos = r;
+    const keys = Object.keys(r.stats);
+    if (!keys.length && !r.clubs.length) { $('#arcOut').innerHTML = '<p class="qfb bad">Nothing recognised. Check the guide above, or use lines like <code>Putting -0.8</code>.</p>'; return; }
+    const label = k => (STAT_FIELDS.find(f => f.id === k) || {}).label || k;
+    $('#arcOut').innerHTML = `<h3>Found</h3>
+      ${keys.length ? `<table><tbody>${keys.map(k => `<tr><td>${esc(label(k))}</td><td class="num">${esc(r.stats[k])}${Number.isFinite(stats[k]) && stats[k] !== r.stats[k] ? ` <span class="muted small">(was ${esc(stats[k])})</span>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${r.clubs.length ? `<p><b>${r.clubs.length} club distances:</b> ${esc(r.clubs.map(c => `${c.club} ${c.a}${Number.isFinite(c.b) ? '/' + c.b : ''}`).join(', '))}</p>
+        <label class="f">These distances are<select id="arcDist"><option value="carry">Carry</option><option value="total">Total (with roll)</option><option value="both">Carry / Total (two numbers)</option></select></label>` : ''}
+      <p></p><button class="btn primary" id="arcSave">Save to my stats</button>`;
+    if (r.clubs.some(c => Number.isFinite(c.b))) $('#arcDist').value = 'both';
+    $('#arcSave').addEventListener('click', async () => {
+      Object.assign(stats, pendingArccos.stats, { _updated: Date.now() });
+      await saveKV('stats', stats);
+      const mode = $('#arcDist')?.value || 'carry';
+      for (const c of pendingArccos.clubs) {
+        let ex = clubs.find(x => x.club.toLowerCase() === c.club.toLowerCase());
+        if (!ex) clubs.push(ex = { club: c.club, carry: '', total: '' });
+        if (mode === 'total') ex.total = c.a; else { ex.carry = c.a; if (mode === 'both' && Number.isFinite(c.b)) ex.total = c.b; }
+      }
+      await saveKV('clubs', clubs);
+      toast('Arccos data saved'); renderData();
+    });
+  });
+
+  $('#rgFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; $('#rgText').value = await f.text(); if (!$('#rgName').value) $('#rgName').value = f.name.replace(/\.\w+$/, ''); $('#rgRead').click(); });
+  $('#rgRead').addEventListener('click', () => {
+    const r = parseShots($('#rgText').value);
+    if (r.error) { $('#rgOut').innerHTML = `<p class="qfb bad">${esc(r.error)}</p>`; return; }
+    pendingShots = r.shots;
+    const cols = Object.keys(r.mapped).join(', ');
+    $('#rgOut').innerHTML = `<h3>Found ${r.shots.length} shots</h3><p class="muted small">Columns recognised: ${esc(cols)}</p>${shotTable(summarizeShots(r.shots))}<p></p><button class="btn primary" id="rgSave">Save practice session</button>`;
+    $('#rgSave').addEventListener('click', async () => {
+      rangeSessions.push({ id: uid(), date: Date.now(), name: $('#rgName').value.trim().slice(0, 60) || 'Practice ' + new Date().toLocaleDateString(), shots: pendingShots });
+      await saveKV('range', rangeSessions);
+      toast('Practice session saved'); renderData();
+    });
+  });
+  view.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap to confirm'; return; }
+    rangeSessions = rangeSessions.filter(r => r.id !== b.dataset.del); await saveKV('range', rangeSessions); renderData();
+  }));
+  $('#fillClubs')?.addEventListener('click', async () => {
+    let n = 0;
+    for (const r of ins.summary) {
+      if (!Number.isFinite(r.carry)) continue;
+      let ex = clubs.find(x => x.club.toLowerCase() === r.club.toLowerCase());
+      if (!ex) { clubs.push(ex = { club: r.club, carry: '', total: '' }); }
+      if (!(+ex.carry > 0)) { ex.carry = Math.round(r.carry); if (Number.isFinite(r.total) && !(+ex.total > 0)) ex.total = Math.round(r.total); n++; }
+    }
+    await saveKV('clubs', clubs); toast(n ? `Filled ${n} clubs` : 'All clubs already have distances');
+  });
+}
+
+function shotTable(sum) {
+  const f = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '–';
+  const side = (v, sdv) => Number.isFinite(v) ? `${Math.abs(v).toFixed(0)} ${v > 0 ? 'R' : v < 0 ? 'L' : ''}${Number.isFinite(sdv) ? ` ±${sdv.toFixed(0)}` : ''}` : '–';
+  return `<div class="scroll"><table class="stack"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Offline</th><th>Smash</th><th>Path / face</th></tr></thead><tbody>
+    ${sum.map(r => `<tr><td>${esc(r.club)}</td><td class="num" data-l="Shots">${r.n}</td><td class="num" data-l="Carry">${f(r.carry)}${Number.isFinite(r.carrySd) ? ` ±${f(r.carrySd)}` : ''}</td><td class="num" data-l="Offline">${side(r.side, r.sideSd)}</td><td class="num" data-l="Smash">${f(r.smash, 2)}</td><td class="num" data-l="Path / face">${Number.isFinite(r.path) ? `${f(r.path, 1)}° / ${f(r.face, 1)}°` : '–'}</td></tr>`).join('')}
+  </tbody></table></div>`;
 }
 
 // ---------------- Strategy quiz ----------------
