@@ -40,6 +40,7 @@ export default {
 "Also work on": "함께 고칠 점",
 "An analysis is still running. Cancel it to start a new one.": "분석이 아직 진행 중입니다. 새로 시작하려면 취소하세요.",
 "An easy, smooth {n}- or {n}-iron with a slightly lower finish": "가볍고 부드러운 {n}번 또는 {n}번 아이언, 피니시는 조금 낮게",
+"An easy, smooth {n}- or {n}-iron with a slightly lower finish. A {n} mph headwind adds roughly {n}–{n}% (about {n}–{n} yd effective). Clubbing up and swinging easy lowers the spin and gives a more solid flight.": "피니시를 조금 낮춘 부드럽고 편한 {n}번 또는 {n}번 아이언. {n}mph 맞바람은 거리를 약 {n}–{n}% 늘립니다 (실제 약 {n}–{n}야드). 클럽을 올리고 편하게 치면 스핀이 줄어 탄도가 더 단단해집니다.",
 "Analyse a swing": "스윙 분석하기",
 "Analyse a swing first and your priorities appear here.": "먼저 스윙을 분석하면 우선순위가 여기에 표시됩니다.",
 "Analyse a swing video and your history and trends will build up here.": "스윙 영상을 분석하면 기록과 추세가 여기에 쌓입니다.",

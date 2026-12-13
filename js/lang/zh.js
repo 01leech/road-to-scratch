@@ -40,6 +40,7 @@ export default {
 "Also work on": "其他要改进的",
 "An analysis is still running. Cancel it to start a new one.": "分析仍在进行。要开始新的，请先取消。",
 "An easy, smooth {n}- or {n}-iron with a slightly lower finish": "轻松顺畅的 {n} 号或 {n} 号铁，收杆稍低",
+"An easy, smooth {n}- or {n}-iron with a slightly lower finish. A {n} mph headwind adds roughly {n}–{n}% (about {n}–{n} yd effective). Clubbing up and swinging easy lowers the spin and gives a more solid flight.": "用 {n} 号或 {n} 号铁轻松、顺畅地打，收杆稍低。{n} mph 逆风大约增加 {n}–{n}% 的距离（实际约 {n}–{n} 码）。加一支杆轻打能降低旋转，球飞得更扎实。",
 "Analyse a swing": "分析挥杆",
 "Analyse a swing first and your priorities appear here.": "先分析一次挥杆，你的优先事项会显示在这里。",
 "Analyse a swing video and your history and trends will build up here.": "分析挥杆视频后，你的历史和趋势会在这里累积。",
