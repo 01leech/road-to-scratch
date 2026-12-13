@@ -6,7 +6,7 @@ import * as imp from './imports.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.13-b';
+export const VERSION = '2026.12.14-a';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -270,7 +270,7 @@ async function renderSession(id) {
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
   const kpis = `<div class="kpis">
     ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
-    ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing ±${S.downswing_s.std.toFixed(2)}</span></div>` : ''}
+    ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing${S.downswing_s.n > 1 ? ` ±${S.downswing_s.std.toFixed(2)}` : ''}</span></div>` : ''}
     ${S.spine_loss_impact ? `<div class="kpi"><b>${S.spine_loss_impact.mean.toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
     ${S.hip_slide_impact ? `<div class="kpi"><b>${S.hip_slide_impact.mean.toFixed(2)}</b><span>Hip shift to lead side (TL)</span></div>` : ''}
     <div class="kpi"><b>${s.faults.length}</b><span>Things to work on</span></div>
@@ -307,7 +307,7 @@ async function renderSession(id) {
     <p class="muted small">Average of ${s.usableCount ?? s.swingCount} swings ± how much they vary${s.usableCount !== undefined && s.usableCount < s.swingCount ? ` (${s.swingCount - s.usableCount} low-confidence swing${s.swingCount - s.usableCount > 1 ? 's' : ''} left out)` : ''}. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
     <div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>You</th><th>Varies</th>${prev ? '<th>Change</th>' : ''}<th>Target</th><th></th></tr></thead><tbody>
     ${keyList.map(k => { const info = METRIC_INFO[k]; const v = S[k].mean; const pv = prev?.summary?.[k]?.mean;
-      return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">±${fmtMetric(k, S[k].std).replace(/^-/, '')}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
+      return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">${S[k].n > 1 ? '±' + fmtMetric(k, S[k].std).replace(/^-/, '') : '–'}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
     </tbody></table></div></details>
 
   <details class="card fold" id="chartFold"><summary><div><h3>Swing by swing</h3><span class="muted">Each swing, one measure at a time</span></div></summary>
