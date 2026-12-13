@@ -120,7 +120,7 @@ details.fold[open]{padding-bottom:16px}
 textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin:8px 0 10px}
 
 /* swing animations */
-.anim{background:#0B2A20;border:1px solid var(--line);border-radius:14px;margin:10px 0 14px;overflow:hidden}
+.anim{background:radial-gradient(120% 90% at 50% 25%,#FFFDF9,#EDE6D9);border:1px solid var(--line);border-radius:14px;margin:10px 0 14px;overflow:hidden}
 .anim svg{display:block;width:100%;height:auto;max-height:46vh}
 .drill-anim{max-width:340px;margin:8px 0}
 .anim-bar{display:flex;gap:10px;align-items:center;padding:8px 10px;border-top:1px solid var(--line)}
@@ -128,7 +128,7 @@ textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border-radius:
 .anim-play{flex:none;min-width:92px}
 .beats{display:flex;gap:6px;flex:none}.beats i{width:14px;height:14px;border-radius:50%;background:#ffffff22;display:block}
 .beats i.on{background:var(--flag)}.beats i:last-child.on{background:#F87171}
-.anim .anim-bar .muted{color:#C5D6CC}
+.anim .anim-bar .muted{color:#5F574B}
 .drill-anim svg{max-height:38vh}
 
 .langpick{margin-left:auto}.langpick select{background:transparent;color:#fff;border:1px solid #ffffff55;border-radius:8px;padding:6px 8px;min-height:36px;font:inherit;font-size:14px}
@@ -166,7 +166,7 @@ input,select,textarea{border-radius:14px}
 .player{border-radius:var(--r)}
 .strip img{border-radius:16px}
 .drill{border-radius:16px}
-.anim{background:light-dark(#1E2A23,#0F1813);border-radius:var(--r)}
+.anim{border-radius:var(--r)}
 #toast{border-radius:999px;bottom:calc(92px + env(safe-area-inset-bottom))}
 .qopt{border-radius:16px}.qfb{border-radius:16px}
 

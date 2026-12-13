@@ -36,3 +36,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 ## Guided replay
 - `js/replay.js` drives the session's player: guided stops at setup/top/pre-impact/finish with a coaching line each, three live measurements with a synced graph, a cut-out "studio" view (MediaPipe segmentation masks, stored run-length encoded at 120 px wide only for frames inside swings) and a rotatable 3D skeleton (world landmarks). Both are optional fields on the `poses` record, so sessions analysed before 2026.12.14-f fall back to a drawn figure and a disabled 3D button.
 - The clubhead path is estimated from the hands and arms (the pose model does not see the club) and is always drawn dashed and labelled "estimate".
+- The shot tracer is drawn on both the video and the cut-out scan (the scan widens to take in the flight).
+
+## Coaching diagrams
+- `js/anim.js` animates a jointed 3D golfer (pelvis and chest turn about the spine, hands on a tilted swing plane, wrist hinge and release, two-bone arms and legs) seen down the line or face on, shaded and depth-sorted in SVG. Fault params bend the model swing; drills add props and guides in the projected 2D space.

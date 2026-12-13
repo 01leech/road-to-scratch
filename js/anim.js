@@ -1,6 +1,6 @@
 // Animated swing diagrams: "yours vs the fix" for each fault, and each drill acted out with its props.
-// A 2D stick golfer seen down the line (DTL: from behind, facing right toward the ball) or face on
-// (FO: facing the camera, target to the right). Pure SVG, no assets; one shared animation loop that only
+// A jointed 3D golfer seen down the line (DTL: from behind, facing right toward the ball) or face on
+// (FO: facing the camera, target to the right), projected and shaded in SVG. No assets; one shared animation loop that only
 // runs for diagrams on screen. Right-handed figure (the diagrams are teaching pictures, not your video).
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -8,7 +8,7 @@ const D2R = Math.PI / 180;
 const ease = s => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, s)))) / 2;
 const lerp = (a, b, t) => a + (b - a) * t;
 const bump = s => Math.sin(Math.PI * Math.min(1, Math.max(0, s)));
-const C = { body: '#E8F1EC', fault: '#F87171', fix: '#4ADE80', club: '#CBD5E1', guide: '#F5C518', prop: '#94A3B8', ground: '#2E5446' };
+const C = { fault: '#D2553F', fix: '#2E8A55', club: '#5B6067', clubHead: '#33373C', guide: '#D9A21B', prop: '#8C8478', ground: '#CFC4B0' };
 
 // ---------------- timeline ----------------
 // A motion is a list of segments; each gives the swing state at s in [0,1].
@@ -55,207 +55,254 @@ function stateAt(seg, t) {
   return seg[seg.length - 1].at(1);
 }
 
-// ---------------- body ----------------
+// ---------------- 3D body ----------------
+// A jointed golfer in metres: x toward the target, y up, z from the golfer toward the ball (feet at z = 0).
+// The pelvis and chest turn about the spine, the hands travel on a tilted swing plane with the lead arm kept
+// long, the wrists hinge and release the club, and the legs and arms are solved as two-bone chains. A camera
+// (down the line or face on) projects it into the diagram's 2D space, and the parts are shaded and drawn
+// back to front so the turn reads as depth.
 // Fault params (0..1 each) bend the model swing: ee, postureLoss, ott, stuck, upright, hunched, headDip, headRise,
 // headToward, knee, sway, headSway, reversePivot, hangBack, hipSlide, finishBack, leadArm, reverseTilt.
-const ARM = 250;
-function elbow(sh, hand, dirSign, len = ARM) {
-  const mx = (sh[0] + hand[0]) / 2, my = (sh[1] + hand[1]) / 2, dx = hand[0] - sh[0], dy = hand[1] - sh[1];
-  const d = Math.hypot(dx, dy) || 1, h = Math.sqrt(Math.max(0, (len / 2) ** 2 - (d / 2) ** 2));
-  return [mx - dy / d * h * dirSign, my + dx / d * h * dirSign];
-}
-// Hands and clubhead through the ten checkpoints of a real swing (P1 address, P2 shaft parallel, P3 lead arm
-// parallel, P4 top, P5 lead arm parallel down, P6 shaft parallel down, P7 impact, P8 shaft parallel through,
-// P9 trail arm parallel, P10 finish), traced from tour swings and scaled to this figure. The downswing has its
-// own path (hands drop inside and the club shallows), so it doesn't retrace the backswing.
-// Each key: [hand x, hand y, clubhead x, clubhead y].
-const KEYS = {
-  dtl: {
-    back: [[0, [390, 580, 482, 746]], [0.33, [376, 548, 352, 592]], [0.62, [355, 420, 288, 248]], [1, [322, 222, 440, 238]]],
-    down: [[0, [322, 222, 440, 238]], [0.45, [318, 440, 236, 318]], [0.75, [332, 532, 270, 500]], [1, [402, 590, 472, 744]]],
-    follow: [[0, [402, 590, 472, 744]], [0.35, [372, 536, 452, 492]], [0.65, [345, 395, 302, 222]], [1, [332, 252, 214, 336]]],
-  },
-  fo: {
-    back: [[0, [400, 580, 428, 752]], [0.33, [332, 560, 150, 552]], [0.62, [292, 420, 272, 236]], [1, [300, 254, 478, 252]]],
-    down: [[0, [300, 254, 478, 252]], [0.45, [298, 420, 250, 248]], [0.75, [345, 540, 172, 520]], [1, [420, 585, 432, 752]]],
-    follow: [[0, [420, 585, 432, 752]], [0.35, [482, 556, 620, 548]], [0.65, [512, 412, 534, 232]], [1, [472, 268, 332, 332]]],
-  },
+const V = {
+  add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
+  mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+  cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+  len: a => Math.hypot(a[0], a[1], a[2]), norm: a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; },
+  lerp: (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t],
 };
-// Catmull-Rom through the keys, by fraction q of the segment (keys are [q, [values]]).
-function path(keys, q) {
-  q = Math.min(1, Math.max(0, q));
-  let i = 1; while (i < keys.length - 1 && q > keys[i][0]) i++;
-  const [qa, a] = keys[i - 1], [qb, b] = keys[i];
-  const p0 = (keys[i - 2] || keys[i - 1])[1], p3 = (keys[i + 1] || keys[i])[1];
-  const t = (q - qa) / (qb - qa || 1), t2 = t * t, t3 = t2 * t;
-  return a.map((_, k) => 0.5 * ((2 * a[k]) + (-p0[k] + b[k]) * t + (2 * p0[k] - 5 * a[k] + 4 * b[k] - p3[k]) * t2 + (-p0[k] + 3 * a[k] - 3 * b[k] + p3[k]) * t3));
+// turn about an axis; positive = the backswing direction (lead side toward the ball) for the vertical axis
+function rot(v, axis, ang) {
+  const k = V.norm(axis), a = -ang, c = Math.cos(a), s = Math.sin(a), d = V.dot(k, v), x = V.cross(k, v);
+  return [v[0] * c + x[0] * s + k[0] * d * (1 - c), v[1] * c + x[1] * s + k[1] * d * (1 - c), v[2] * c + x[2] * s + k[2] * d * (1 - c)];
 }
-// Two-bone arm: the elbow on the side given by pick (a function choosing between the two solutions).
-function elbowPick(sh, hand, len, pick) {
-  const mx = (sh[0] + hand[0]) / 2, my = (sh[1] + hand[1]) / 2, dx = hand[0] - sh[0], dy = hand[1] - sh[1];
-  const d = Math.hypot(dx, dy) || 1, h = Math.sqrt(Math.max(0, (len / 2) ** 2 - (d / 2) ** 2));
-  const a = [mx - dy / d * h, my + dx / d * h], b = [mx + dy / d * h, my - dx / d * h];
-  return pick(a, b) ? a : b;
+// two-bone chain from a to target t, the middle joint bent toward pole direction p
+function ik(a, t, l1, l2, p) {
+  const dv = V.sub(t, a), d0 = V.len(dv), dir = V.norm(dv), d = Math.min(d0, l1 + l2 - 1e-4);
+  const x = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+  const q = V.norm(V.sub(p, V.mul(dir, V.dot(p, dir))));
+  return V.add(V.add(a, V.mul(dir, x)), V.mul(q, h));
+}
+const SEG = { thigh: 0.45, shin: 0.45, upper: 0.29, fore: 0.29, spine: 0.5 };
+const ALPHA = 58 * D2R, PX = [1, 0, 0], PV = [0, Math.sin(ALPHA), -Math.cos(ALPHA)]; // swing plane axes
+const inPlane = ang => V.add(V.mul(PX, -Math.sin(ang)), V.mul(PV, -Math.cos(ang))); // 0 = straight down the plane
+
+function body3(st, P = {}, o = {}) {
+  const th = st.th || 0, deg = th / D2R, ph = st.ph, top = o.top ?? 150;
+  const back = ph === 'back' || ph === 'top';
+  const qB = back ? Math.min(1, deg / 150) : 0;                                   // backswing progress
+  const d = ph === 'down' ? st.d : 0;
+  const f = ph === 'follow' ? st.f : ph === 'finish' ? 1 : ph === 'return' ? st.f : 0;
+  const after = ph === 'follow' || ph === 'finish' || ph === 'return';
+  const dImp = ph === 'down' ? ease(st.d) : after ? (ph === 'return' ? st.f : 1) : 0; // 0 at the top, 1 from impact on
+  const inBack = back ? ease(st.b ?? 1) : ph === 'down' ? 1 - st.d : 0;
+  const topQ = Math.min(1, top / 150);
+  const squat = (st.squat || 0) + (st.pump || 0) * 0.6, step = st.step || 0;
+  // ---- rotations (degrees): pelvis leads the chest down, both face the target at the finish
+  let pelvis, chest;
+  if (back) { pelvis = 45 * ease(qB); chest = 92 * ease(qB); }
+  else if (ph === 'down') { const tp = 45 * ease(topQ), tc = 92 * ease(topQ); pelvis = lerp(tp, -38, ease(Math.min(1, d * 1.35))); chest = lerp(tc, -22, ease(d)); }
+  else if (ph === 'return') { pelvis = -88 * ease(f); chest = -100 * ease(f); } // finish back to address
+  else if (after) { pelvis = lerp(-38, -88, ease(f)); chest = lerp(-22, -100, ease(f)); }
+  else { pelvis = 0; chest = 0; }
+  // ---- posture
+  let bend = 34 - (P.upright || 0) * 15 + (P.hunched || 0) * 8, side = 6;
+  if (ph === 'hinge') bend = 34 * st.hinge;
+  bend -= (P.postureLoss || 0) * 15 * inBack;
+  bend -= (P.ee || 0) * 18 * dImp;
+  bend += (P.headDip || 0) * 9 * dImp * (1 - f * 0.7);
+  bend -= (P.headRise || 0) * 12 * dImp;
+  bend += (P.headToward || 0) * 6 * dImp;
+  if (f > 0) bend = lerp(bend, 8 + (P.ee || 0) * 4, ease(f));
+  side += -4 * inBack * (back ? 1 : 0) + (ph === 'down' ? 16 * ease(d) : ph === 'return' ? -6 * ease(f) : after ? 16 * (1 - ease(f)) - 6 * ease(f) : 0);
+  side -= (P.reversePivot || 0) * 22 * inBack;
+  if (P.hangBack) side += 10 * P.hangBack * dImp * (1 - f);
+  if (P.hipSlide) side += 8 * P.hipSlide * dImp * (1 - f);
+  if (P.finishBack) side += 22 * P.finishBack * f;
+  side -= (P.reverseTilt || 0) * 22 * dImp * (1 - f);
+  // ---- pelvis position
+  const pel = [0, 0.9 - squat * 0.07, -0.13];
+  pel[0] += -0.02 * inBack * (back ? 1 : 0) + 0.09 * dImp + 0.05 * f;
+  pel[0] -= (P.sway || 0) * 0.2 * inBack;
+  if (P.hangBack) pel[0] = lerp(pel[0], -0.02, P.hangBack * dImp);
+  if (P.hipSlide) pel[0] += 0.17 * P.hipSlide * dImp;
+  if (P.finishBack) pel[0] = lerp(pel[0], 0.0, P.finishBack * f);
+  if (st.pump) pel[0] += 0.05 * st.pump;
+  pel[2] += (P.ee || 0) * 0.2 * dImp + (P.headToward || 0) * 0.08 * dImp;
+  pel[1] -= (P.headDip || 0) * 0.04 * dImp * (1 - f);
+  pel[1] += (P.headRise || 0) * 0.03 * dImp + 0.03 * f;
+  if (ph === 'hinge') { pel[2] = lerp(-0.02, -0.13, st.hinge); pel[1] = lerp(0.95, 0.9, st.hinge); }
+  // ---- spine and shoulders
+  const b = bend * D2R, s = side * D2R;
+  const spineDir = V.norm([-Math.sin(s) * Math.cos(b), Math.cos(s) * Math.cos(b), Math.sin(b)]);
+  const latC = rot([1, 0, 0], spineDir, chest * D2R);
+  const latP = rot([1, 0, 0], [0, 1, 0], pelvis * D2R);
+  const shC = V.add(V.add(pel, V.mul(spineDir, SEG.spine)), [-(P.sway || 0) * 0.06 * inBack - (P.headSway || 0) * 0.14 * inBack, 0, 0]);
+  const shL = V.add(shC, V.mul(latC, 0.19)), shR = V.add(shC, V.mul(latC, -0.19));
+  const hipL = V.add(pel, V.mul(latP, 0.11)), hipR = V.add(pel, V.mul(latP, -0.11));
+  const fwdC = V.norm(V.cross(latC, spineDir));
+  // head stays looking at the ball until the follow-through lets it rotate up
+  const neck = V.add(shC, V.mul(spineDir, 0.09));
+  const hu = P.hunched || 0;
+  const head = V.add(V.add(neck, V.mul(spineDir, 0.13 - hu * 0.03)), [0.0, -0.01, 0.06 + hu * 0.06]);
+  // ---- hands on the swing plane, lead arm kept at length
+  const armR = 0.56;
+  let ang;
+  if (back) ang = deg * 0.9 * D2R; else if (ph === 'down') ang = th * 0.9; else if (after) ang = th * 0.95; else ang = 0;
+  const O = V.add(shC, [0, 0, 0]);
+  let radial = inPlane(ang);
+  let R = armR;
+  if (after) R -= 0.2 * Math.pow(f, 2);
+  if (P.leadArm) R -= 0.17 * P.leadArm * inBack * inBack * (back || ph === 'down' ? 1 : 0);
+  const rel = V.sub(O, shL), bb = V.dot(radial, rel), cc = V.dot(rel, rel) - R * R, disc = bb * bb - cc;
+  let hand = V.add(O, V.mul(radial, disc > 0 ? -bb + Math.sqrt(disc) : Math.max(0.2, -bb)));
+  // the downswing shallows: hands drop a little inside the backswing path
+  if (ph === 'down') hand = V.add(hand, [0, -0.05 * bump(d), -0.05 * bump(d)]);
+  // ---- wrist hinge: sets going back, holds the lag, releases through impact, refolds in the finish
+  const hingeBack = dg => 118 * D2R * ease(Math.min(1, Math.max(0, (dg - 15) / 105)));
+  let hinge;
+  if (back) hinge = hingeBack(deg);
+  else if (ph === 'down') hinge = hingeBack(top) * (1 - Math.pow(d, 2.6)); // starts from where the backswing stopped
+  else if (after) hinge = -100 * D2R * ease(Math.min(1, f * 1.3));
+  else hinge = 0;
+  let club = inPlane(ang + hinge);
+  if (ph === 'down') { // over the top: hands out toward the ball and the club steep; stuck: hands behind, club flat
+    const w = bump(d);
+    hand = V.add(hand, [0, (P.ott || 0) * 0.06 * w - (P.stuck || 0) * 0.06 * w, (P.ott || 0) * 0.26 * w - (P.stuck || 0) * 0.17 * w]);
+    club = V.norm(V.add(club, [0, -(P.ott || 0) * 0.35 * w + (P.stuck || 0) * 0.3 * w, (P.ott || 0) * 0.5 * w - (P.stuck || 0) * 0.35 * w]));
+  }
+  if (ph === 'hinge') { hand = V.add(pel, [0.02, -0.12, 0.18]); }
+  if (o.arms === 'chest') hand = V.add(V.add(shC, V.mul(fwdC, 0.16)), V.mul(spineDir, -0.12));
+  const clubLen = 0.94;
+  const clubHead = V.add(hand, V.mul(club, clubLen));
+  // ---- arms
+  const down = [0, -1, 0];
+  const trailHand = o.arms === 'chest' ? hand : V.add(hand, V.mul(club, 0.07));
+  const elL = ik(shL, hand, SEG.upper, SEG.fore, V.add(V.mul(latC, 0.6), V.mul(down, 1)));
+  const elR = ik(shR, trailHand, SEG.upper, SEG.fore, V.add(V.mul(latC, -0.12), down)); // trail elbow points at the ground
+  // ---- legs
+  const fw = o.feet === 'together' ? 0.07 : 0.2;
+  let ankL = [fw, 0.08, 0], ankR = [-fw, 0.08, 0];
+  const trailUp = f * (P.finishBack ? 1 - P.finishBack : 1);
+  ankR = [ankR[0] + 0.1 * trailUp + step * 0.45, 0.08 + 0.13 * trailUp * (1 - step), 0.03 * trailUp];
+  if (o.heelLift) ankL = [ankL[0] - 0.02 * inBack, 0.08 + 0.05 * inBack, 0];
+  const poleK = [0, 0, 1];
+  let kneeL = ik(hipL, ankL, SEG.thigh, SEG.shin, V.add(poleK, [-0.25 - squat * 0.3, 0, 0]));
+  let kneeR = ik(hipR, ankR, SEG.thigh, SEG.shin, V.add(poleK, [0.3 + 0.9 * trailUp + squat * 0.3, 0, 0]));
+  if (P.knee) { const k = P.knee * inBack; kneeR = V.lerp(kneeR, V.lerp(hipR, ankR, 0.5), k * 0.85); }
+  const toeL = V.add(ankL, [0.06, -0.06, 0.2]), toeR = trailUp > 0 ? V.add(ankR, [0.03 * trailUp, -0.06 - 0.08 * trailUp * (1 - step), 0.2 - 0.14 * trailUp * (1 - step)]) : V.add(ankR, [-0.03, -0.06, 0.2]);
+  return { pel, shC, shL, shR, hipL, hipR, neck, head, hand, trailHand, club, clubHead, elL, elR, kneeL, kneeR, ankL, ankR, toeL, toeR,
+    latC, fwdC, spineDir, inBack, ph };
 }
 
+// ---------------- camera ----------------
+const CAM = {
+  dtl: { eye: [-4.6, 1.35, 0.55], at: [0, 0.85, 0.3], origin: [304, 752] },
+  fo: { eye: [0.25, 1.3, 4.6], at: [0.05, 0.85, 0.1], origin: [400, 752] },
+};
+const PXM = 300; // diagram units per metre at the golfer
+function camera(view) {
+  const c = CAM[view], f = V.norm(V.sub(c.at, c.eye)), r = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(r, f);
+  const ref = (p) => { const q = V.sub(p, c.eye); return [V.dot(q, r), V.dot(q, u), V.dot(q, f)]; };
+  const z0 = ref([0, 0, 0])[2], F = PXM * z0, o = ref([0, 0, 0]);
+  const ox = c.origin[0] - F * o[0] / o[2], oy = c.origin[1] + F * o[1] / o[2];
+  return { proj: p => { const q = ref(p); return [ox + F * q[0] / q[2], oy - F * q[1] / q[2], q[2]]; }, scale: z => F / z };
+}
+const CAMS = { dtl: camera('dtl'), fo: camera('fo') };
+
+// 2D joints in diagram space for guides, props and the hand trail (same names as before)
 function pose(view, st, P = {}, o = {}) {
-  const fo = view === 'fo', th = st.th || 0, deg = th / D2R;
-  const ph = st.ph, b = st.b ?? (ph === 'address' ? 0 : ph === 'back' || ph === 'top' ? 1 : 1);
-  const d = ph === 'down' ? st.d : ph === 'follow' || ph === 'finish' || ph === 'return' ? 1 : 0; // downswing done
-  const inBack = ph === 'back' || ph === 'top' ? ease(b) : ph === 'down' ? 1 - st.d : 0; // how far "into" the backswing
-  const f = ph === 'follow' ? st.f : ph === 'finish' ? 1 : ph === 'return' ? st.f : 0;
-  const dImp = ph === 'down' ? ease(st.d) : ph === 'follow' || ph === 'finish' ? 1 : ph === 'return' ? st.f : 0; // 0 at top, 1 from impact on
-  const J = {};
-  let hipDX = 0, hipDY = 0, spine, shDX = 0, headDX = 0, headDY = 0;
-  const squat = (st.squat || 0) + (st.pump || 0) * 0.6;
-  if (!fo) {
-    spine = 35 - (P.upright || 0) * 15 + (P.hunched || 0) * 10;
-    if (ph === 'hinge') spine = 35 * st.hinge;
-    spine -= (P.postureLoss || 0) * 14 * inBack;
-    spine -= (P.ee || 0) * 18 * dImp; hipDX += (P.ee || 0) * 62 * dImp;
-    spine += (P.headDip || 0) * 10 * dImp * (1 - f * 0.7); hipDY += (P.headDip || 0) * 12 * dImp * (1 - f);
-    spine -= (P.headRise || 0) * 12 * dImp; hipDY -= (P.headRise || 0) * 10 * dImp;
-    hipDX += (P.headToward || 0) * 28 * dImp; spine += (P.headToward || 0) * 5 * dImp;
-    hipDY += squat * 14; hipDX -= squat * 6;
-    if (f > 0) { spine -= 22 * f * (1 - (P.ee || 0)); hipDX += 8 * f; } // stand up into the finish
-  } else {
-    // face on: hips shift toward the target (image right) through the swing, spine tilts away from it
-    hipDX = -6 * inBack + (dImp * 30 + f * 33) * (ph === 'back' || ph === 'top' ? 0 : 1);
-    spine = -5 - 3 * inBack - 7 * dImp * (1 - f) + 10 * f * 0;
-    if (ph === 'back' || ph === 'top') hipDX = -6 * ease(b);
-    hipDX -= (P.sway || 0) * 62 * inBack;
-    shDX -= (P.sway || 0) * 30 * inBack + (P.headSway || 0) * 55 * inBack;
-    spine += (P.reversePivot || 0) * 20 * inBack;
-    if (P.hangBack) { hipDX = lerp(hipDX, -6 + 4 * dImp, P.hangBack); spine -= 14 * P.hangBack * dImp; }
-    if (P.hipSlide) { hipDX += 60 * P.hipSlide * dImp; spine -= 12 * P.hipSlide * dImp * (1 - f); }
-    if (P.finishBack) { hipDX = lerp(hipDX, 8 * dImp, P.finishBack * f); spine -= 18 * P.finishBack * f; }
-    spine += (P.reverseTilt || 0) * 18 * dImp * (1 - f);
-    hipDY += squat * 12;
-    if (st.pump) hipDX += 14 * st.pump;
-  }
-  const s = spine * D2R, base = fo ? 400 : 300;
-  const hip = [base + hipDX, 500 + hipDY];
-  const sh = [hip[0] + 200 * Math.sin(s) + shDX, hip[1] - 200 * Math.cos(s)];
-  J.hip = hip; J.sh = sh;
-  // hands and clubhead from the checkpoint paths
-  const K = KEYS[view], full = 150;
-  let hc;
-  if (ph === 'address' || ph === 'hinge') hc = K.back[0][1].slice();
-  else if (ph === 'back' || ph === 'top') hc = path(K.back, deg / full);
-  else if (ph === 'down') {
-    const topQ = (o.top ?? 150) / full, from = path(K.back, topQ), dd = st.d;
-    hc = path(K.down, dd);
-    const k = Math.pow(1 - dd, 2); // a shorter backswing: start from where the hands actually are
-    hc = hc.map((v, i) => v + (from[i] - K.down[0][1][i]) * k);
-  } else hc = path(K.follow, (f || 0) * ((o.finish ?? 150) / full));
-  let [hx, hy] = hc;
-  let cx = hc[2] - hc[0], cy = hc[3] - hc[1]; // club vector, hands to head
-  hx += hipDX * (fo ? 0.6 : 0.8) + shDX * 0.5; hy += hipDY;
-  if (!fo && ph === 'down') { // over the top: hands out toward the ball, club steep; stuck: hands behind, club flat
-    const w = bump(st.d);
-    hx += ((P.ott || 0) * 95 - (P.stuck || 0) * 55) * w; hy += (-(P.ott || 0) * 20 + (P.stuck || 0) * 25) * w;
-    const rot = (-(P.ott || 0) * 30 + (P.stuck || 0) * 24) * w * D2R, c = Math.cos(rot), sn = Math.sin(rot);
-    [cx, cy] = [cx * c - cy * sn, cx * sn + cy * c];
-  }
-  if (fo && P.leadArm) { const k = P.leadArm * inBack ** 2 * 0.32; hx = lerp(hx, sh[0] + 40, k); hy = lerp(hy, sh[1] + 30, k); const r = 30 * P.leadArm * inBack ** 2 * D2R; [cx, cy] = [cx * Math.cos(r) - cy * Math.sin(r), cx * Math.sin(r) + cy * Math.cos(r)]; }
-  if (ph === 'hinge') { hx = lerp(330, 390, st.hinge); hy = lerp(560, 580, st.hinge); }
-  if (o.arms === 'chest') { hx = sh[0] + (fo ? 0 : 18); hy = sh[1] + 45; }
-  J.hand = [hx, hy];
-  // shoulders / head
-  if (fo) { // shoulders look narrower as they turn away and back through; lead shoulder works down going back
-    const turn = ph === 'back' || ph === 'top' ? 0.75 * ease(Math.min(1, deg / full)) : ph === 'down' ? 0.75 * (1 - ease(st.d)) * ((o.top ?? 150) / full) : 0.6 * (f || 0);
-    const w = 80 * (1 - 0.55 * turn), tilt = (ph === 'back' || ph === 'top' ? 14 : ph === 'down' ? 14 * (1 - st.d) - 10 * st.d : -10 * (1 - (f || 0))) * turn / 0.75;
-    J.shL = [sh[0] + w, sh[1] + tilt]; J.shR = [sh[0] - w, sh[1] - tilt]; J.head = [sh[0] + headDX, sh[1] - 62 + headDY]; }
-  else {
-    J.shL = [sh[0] - 10, sh[1]]; J.shR = [sh[0] + 10, sh[1]];
-    const hu = P.hunched || 0;
-    J.head = [sh[0] + 38 + hu * 14 + headDX, sh[1] - 58 + hu * 16 + headDY];
-  }
-  J.hipL = fo ? [hip[0] + 48, hip[1]] : [hip[0] - 8, hip[1]];
-  J.hipR = fo ? [hip[0] - 48, hip[1]] : [hip[0] + 8, hip[1]];
-  // legs
-  const step = st.step || 0;
-  if (fo) {
-    const fw = o.feet === 'together' ? 0.3 : 1;
-    J.ankL = [400 + 70 * fw, 740]; J.ankR = [400 - 70 * fw, 740];
-    const trailUp = f * (P.finishBack ? 1 - P.finishBack : 1);
-    J.ankR = [lerp(J.ankR[0], J.ankR[0] + 35, trailUp) + step * 150, 740 - 22 * trailUp];
-    if (o.heelLift) J.ankL = [J.ankL[0] - 6 * inBack, 740 - 14 * inBack];
-    J.kneeL = [lerp(J.hipL[0], J.ankL[0], 0.5) + 6 + squat * 18, lerp(J.hipL[1], J.ankL[1], 0.5)];
-    J.kneeR = [lerp(J.hipR[0], J.ankR[0], 0.5) - 4 - squat * 18 + trailUp * 40, lerp(J.hipR[1], J.ankR[1], 0.5)];
-  } else {
-    const kneeU = (P.knee || 0) * inBack;
-    J.ankL = [292, 740]; J.ankR = [300, 742];
-    J.kneeL = [330 + hipDX * 0.3 + squat * 8, 620 + hipDY * 0.5]; J.kneeR = [300 + 30 * (1 - kneeU) + hipDX * 0.3 + squat * 8, 620 + hipDY * 0.5];
-    if (f > 0) J.kneeR = [J.kneeR[0] + 22 * f, J.kneeR[1] - 4 * f];
-  }
-  // arms. Seen in 2D an arm looks shorter when it points toward or away from the camera, so the elbows don't
-  // absorb distance: the lead arm stays straight through impact and folds only into the finish; the trail arm
-  // folds going back (elbow pointing at the ground at the top), straightens through impact, folds again at the end.
-  const qB = ph === 'back' || ph === 'top' ? ease(Math.min(1, deg / full)) : 0;
-  const trailFold = ph === 'back' || ph === 'top' ? qB : ph === 'down' ? Math.pow(1 - st.d, 1.6) * ((o.top ?? 150) / full) : ph === 'follow' || ph === 'finish' || ph === 'return' ? Math.max(0, ((f || 0) - 0.55) / 0.45) * 0.8 : 0;
-  const leadFold = ph === 'follow' || ph === 'finish' || ph === 'return' ? Math.pow(f || 0, 2) * 0.9 : 0;
-  const lower = (a2, b2) => a2[1] > b2[1];
-  const bent = (sh0, hand, fold) => { const dd = Math.hypot(hand[0] - sh0[0], hand[1] - sh0[1]); return elbowPick(sh0, hand, dd * (1 + 0.42 * fold) + 2, lower); };
-  J.elL = bent(J.shL, J.hand, leadFold + (fo && P.leadArm ? P.leadArm * inBack ** 2 * 0.8 : 0));
-  J.elR = bent(J.shR, [J.hand[0] + (fo ? -4 : 5), J.hand[1] + 4], trailFold);
-  const len = Math.hypot(cx, cy);
-  J.clubAng = Math.atan2(cy, cx) / D2R;
-  J.head2 = [J.hand[0] + cx, J.hand[1] + cy];
-  if (ph === 'hinge' || o.arms === 'chest') J.head2 = null;
-  J.spine = spine; J.fo = fo;
+  const B = body3(st, P, o), cam = CAMS[view], p2 = v => { const q = cam.proj(v); return [q[0], q[1]]; };
+  const J = { B, cam, fo: view === 'fo' };
+  J.hip = p2(B.pel); J.sh = p2(B.shC); J.head = p2(B.head); J.hand = p2(B.hand);
+  J.hipL = p2(B.hipL); J.hipR = p2(B.hipR);
+  J.head2 = st.ph === 'hinge' || o.arms === 'chest' ? null : p2(B.clubHead);
+  J.spine = Math.atan2(J.sh[0] - J.hip[0], J.hip[1] - J.sh[1]) / D2R;
+  J.ball = p2(BALL3);
   return J;
 }
+const BALL3 = (() => { const B = body3({ ph: 'address', th: 0 }); return [B.clubHead[0], 0.021, B.clubHead[2]]; })();
 
 // ---------------- drawing ----------------
 function el(tag, attrs = {}, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
-
-function makeFigure(g, color, opts) {
-  const F = {};
-  const line = (w, c = color) => el('line', { stroke: c, 'stroke-width': w, 'stroke-linecap': 'round' }, g);
-  F.trail = el('polyline', { fill: 'none', stroke: color, 'stroke-width': 4, 'stroke-opacity': 0.35, 'stroke-linejoin': 'round' }, g);
-  F.club = line(5, C.club);
-  F.legs = [line(15), line(15), line(13), line(13)];
-  F.torso = el('path', { fill: 'none', stroke: color, 'stroke-width': 20, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, g);
-  F.hips = line(16);
-  F.neck = line(12);
-  F.feet = [line(10), line(10)];
-  F.butt = el('circle', { r: 17, fill: color }, g);
-  F.shoulders = line(16);
-  F.arms = [line(11), line(10), line(11), line(10)];
-  F.headC = el('circle', { r: 30, fill: color }, g);
-  F.hand = el('circle', { r: 9, fill: color }, g);
-  F.chestClub = line(5, C.club);
-  F.splitHand = el('circle', { r: 8, fill: color, opacity: 0 }, g);
-  F.hl = el('circle', { r: 0, fill: 'none', stroke: C.guide, 'stroke-width': 4, opacity: 0 }, g);
-  F.color = color; F.pts = [];
-  return F;
-}
 const set = (e, a) => { for (const k in a) e.setAttribute(k, a[k]); };
 const L = (e, p, q) => set(e, { x1: p[0], y1: p[1], x2: q[0], y2: q[1] });
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const mix = (h, k, to = [20, 18, 14]) => { const c = hex(h); return `rgb(${c.map((v, i) => Math.round(v + (to[i] - v) * k)).join(',')})`; };
+let gid = 0;
+
+// Each limb is a capsule (a thick round-capped line) with a soft highlight; parts are re-stacked by depth.
+const LIMBS = [['thighL', 'hipL', 'kneeL', 0.065], ['shinL', 'kneeL', 'ankL', 0.05], ['footL', 'ankL', 'toeL', 0.04],
+  ['thighR', 'hipR', 'kneeR', 0.065], ['shinR', 'kneeR', 'ankR', 0.05], ['footR', 'ankR', 'toeR', 0.04],
+  ['upperL', 'shL', 'elL', 0.047], ['foreL', 'elL', 'hand', 0.038], ['upperR', 'shR', 'elR', 0.047], ['foreR', 'elR', 'trailHand', 0.038],
+  ['neck', 'shC', 'neck', 0.05], ['pelvis', 'hipL', 'hipR', 0.1]];
+function makeFigure(g, color, opts) {
+  const F = { color, pts: [], parts: {} };
+  const id = 'fg' + (++gid);
+  const defs = el('defs', {}, g);
+  const rg = el('radialGradient', { id: id + 'h', cx: '35%', cy: '30%', r: '75%' }, defs);
+  el('stop', { offset: '0', 'stop-color': mix(color, -0.45, [255, 255, 255]) }, rg); el('stop', { offset: '1', 'stop-color': mix(color, 0.3) }, rg);
+  F.shadow = el('ellipse', { fill: 'rgba(40,30,15,.16)' }, g);
+  F.trail = el('polyline', { fill: 'none', stroke: color, 'stroke-width': 4, 'stroke-opacity': 0.45, 'stroke-linejoin': 'round' }, g);
+  F.fig = el('g', {}, g);
+  const part = (name, mk) => { const pg = el('g', {}, F.fig); F.parts[name] = { g: pg, ...mk(pg) }; };
+  for (const [n] of LIMBS) part(n, pg => ({ ol: el('line', { 'stroke-linecap': 'round', stroke: 'rgba(30,22,12,.35)' }, pg), main: el('line', { 'stroke-linecap': 'round' }, pg), hi: el('line', { 'stroke-linecap': 'round', stroke: '#fff', 'stroke-opacity': 0.22 }, pg) }));
+  part('torso', pg => ({ main: el('path', { 'stroke-linejoin': 'round' }, pg), hi: el('path', { fill: 'none', stroke: '#fff', 'stroke-opacity': 0.18, 'stroke-linecap': 'round' }, pg) }));
+  part('head', pg => ({ main: el('circle', { fill: `url(#${id}h)`, stroke: 'rgba(30,22,12,.35)', 'stroke-width': 1.5 }, pg) }));
+  part('handL', pg => ({ main: el('circle', {}, pg) })); part('handR', pg => ({ main: el('circle', {}, pg) }));
+  part('club', pg => ({ main: el('line', { stroke: C.club, 'stroke-linecap': 'round' }, pg), hi: el('line', { stroke: C.clubHead, 'stroke-linecap': 'round' }, pg) }));
+  part('chestClub', pg => ({ main: el('line', { stroke: C.club, 'stroke-linecap': 'round' }, pg) }));
+  F.splitHand = el('circle', { fill: color, opacity: 0 }, F.fig);
+  return F;
+}
 
 function drawFigure(F, J, o, P) {
-  L(F.legs[0], J.hipL, J.kneeL); L(F.legs[1], J.hipR, J.kneeR); L(F.legs[2], J.kneeL, J.ankL); L(F.legs[3], J.kneeR, J.ankR);
-  const mid = [(J.hip[0] + J.sh[0]) / 2, (J.hip[1] + J.sh[1]) / 2];
-  const bulge = !J.fo ? (P.hunched || 0) * 26 + 6 : 0;
-  set(F.torso, { d: `M${J.hip[0]},${J.hip[1]} Q${mid[0] - bulge * 0.4},${mid[1] - bulge} ${J.sh[0]},${J.sh[1]}` });
-  L(F.hips, J.hipL, J.hipR); L(F.shoulders, J.shL, J.shR);
-  L(F.neck, J.sh, [lerp(J.sh[0], J.head[0], 0.6), lerp(J.sh[1], J.head[1], 0.6)]);
-  if (J.fo) { L(F.feet[0], J.ankL, [J.ankL[0] + 22, J.ankL[1] + 6]); L(F.feet[1], J.ankR, [J.ankR[0] - 22, J.ankR[1] + 6]); F.butt.style.display = 'none'; }
-  else { L(F.feet[0], J.ankL, [J.ankL[0] + 40, J.ankL[1] + 4]); L(F.feet[1], J.ankR, [J.ankR[0] + 40, J.ankR[1] + 4]); set(F.butt, { cx: J.hip[0] - 12, cy: J.hip[1] + 4 }); }
+  const B = J.B, cam = J.cam, pr = {};
+  for (const k of ['pel', 'shC', 'shL', 'shR', 'hipL', 'hipR', 'neck', 'head', 'hand', 'trailHand', 'clubHead', 'elL', 'elR', 'kneeL', 'kneeR', 'ankL', 'ankR', 'toeL', 'toeR']) pr[k] = cam.proj(B[k]);
+  const zs = Object.values(pr).map(p => p[2]), zMin = Math.min(...zs), zMax = Math.max(...zs), zr = Math.max(0.3, zMax - zMin);
+  const shade = z => Math.max(0, Math.min(1, (z - zMin) / zr)) * 0.38; // farther = darker
+  const order = [];
   const trailOff = o.leadArmOnly;
-  L(F.arms[0], J.shL, J.elL); L(F.arms[1], J.elL, J.hand);
-  if (trailOff) { const c = [J.sh[0] + (J.fo ? -10 : 20), J.sh[1] + 50]; L(F.arms[2], J.shR, [lerp(J.shR[0], c[0], 0.5), c[1] - 10]); L(F.arms[3], [lerp(J.shR[0], c[0], 0.5), c[1] - 10], c); }
-  else { L(F.arms[2], J.shR, J.elR); L(F.arms[3], J.elR, J.hand); }
-  set(F.headC, { cx: J.head[0], cy: J.head[1] });
-  set(F.hand, { cx: J.hand[0], cy: J.hand[1] });
-  if (J.head2) { F.club.style.display = ''; L(F.club, J.hand, J.head2); } else F.club.style.display = 'none';
-  if (o.arms === 'chest') { // club held across the chest: shows where the shoulders point
-    const k = J.inBack ?? 0, a = J.fo ? lerp(0, 35, k) * D2R : lerp(0, 1, k), c = [J.sh[0] + (J.fo ? 0 : 8), J.sh[1] + 30];
-    const v = J.fo ? [Math.cos(a) * 110, Math.sin(a) * 110] : [lerp(18, 80, k), lerp(4, 95, k)];
-    F.chestClub.style.display = ''; L(F.chestClub, [c[0] - v[0], c[1] - v[1]], [c[0] + v[0], c[1] + v[1]]);
-  } else F.chestClub.style.display = 'none';
-  if (o.split && J.head2) { const p = [lerp(J.hand[0], J.head2[0], 0.12), lerp(J.hand[1], J.head2[1], 0.12)]; set(F.splitHand, { cx: p[0], cy: p[1], opacity: 1 }); }
+  if (trailOff) { const t = V.add(B.hipR, [0.03, -0.14, 0.13]); pr.trailHand = cam.proj(t); pr.elR = cam.proj(ik(B.shR, t, SEG.upper, SEG.fore, [0.3, 0, -1])); } // trail hand rests on the thigh
+  for (const [n, a, b, r] of LIMBS) {
+    const pa = pr[a], pb = pr[b], z = (pa[2] + pb[2]) / 2, w = 2 * r * cam.scale(z), part = F.parts[n];
+    L(part.ol, pa, pb); set(part.ol, { 'stroke-width': (w + 2.5).toFixed(1) });
+    L(part.main, pa, pb); set(part.main, { stroke: mix(F.color, shade(z) + (n === 'pelvis' ? 0.12 : 0)), 'stroke-width': w.toFixed(1) });
+    const off = w * 0.18; L(part.hi, [pa[0] - off, pa[1] - off], [pb[0] - off, pb[1] - off]); set(part.hi, { 'stroke-width': (w * 0.32).toFixed(1) });
+    order.push([z, part.g]);
+  }
+  { // torso: a rounded quad from the shoulders to the hips
+    const p = [pr.shL, pr.shR, pr.hipR, pr.hipL], z = (pr.shC[2] + pr.pel[2]) / 2, w = 0.06 * cam.scale(z);
+    const hu = P.hunched || 0, mid = [(pr.shC[0] + pr.pel[0]) / 2, (pr.shC[1] + pr.pel[1]) / 2];
+    const back = J.fo ? 0 : hu * 18;
+    const d = `M${p[0][0]},${p[0][1]} L${p[1][0]},${p[1][1]} L${p[2][0]},${p[2][1]} Q${mid[0] - back},${mid[1] - back} ${p[3][0]},${p[3][1]} Z`;
+    const t = F.parts.torso; set(t.main, { d, fill: mix(F.color, shade(z) + 0.05), stroke: mix(F.color, shade(z) + 0.05), 'stroke-width': w.toFixed(1) });
+    set(t.hi, { d: `M${lerp(pr.shL[0], pr.shR[0], 0.3)},${lerp(pr.shL[1], pr.shR[1], 0.3) + 4} L${lerp(pr.hipL[0], pr.hipR[0], 0.35)},${lerp(pr.hipL[1], pr.hipR[1], 0.35) - 4}`, 'stroke-width': (w * 0.35).toFixed(1) });
+    order.push([z, t.g]);
+  }
+  { const z = pr.head[2], r = 0.105 * cam.scale(z); set(F.parts.head.main, { cx: pr.head[0], cy: pr.head[1], r: r.toFixed(1) }); order.push([z - 0.02, F.parts.head.g]); }
+  for (const [n, k] of [['handL', 'hand'], ['handR', 'trailHand']]) { const q = pr[k]; set(F.parts[n].main, { cx: q[0], cy: q[1], r: (0.042 * cam.scale(q[2])).toFixed(1), fill: mix(F.color, shade(q[2]) * 0.6) }); order.push([q[2] - 0.05, F.parts[n].g]); }
+  { // club: shaft plus a short, thicker head
+    const c = F.parts.club;
+    if (J.head2) {
+      c.g.style.display = '';
+      const h = pr.hand, e = pr.clubHead, z = (h[2] + e[2]) / 2;
+      L(c.main, h, e); set(c.main, { 'stroke-width': (0.014 * cam.scale(z) + 1).toFixed(1) });
+      const toe = cam.proj(V.add(B.clubHead, V.mul(V.norm(V.cross(B.club, [0, 1, 0.0001])), -0.07)));
+      L(c.hi, e, toe); set(c.hi, { 'stroke-width': (0.035 * cam.scale(e[2])).toFixed(1) });
+      order.push([Math.min(h[2], e[2]) - 0.01, c.g]);
+    } else c.g.style.display = 'none';
+  }
+  { const c = F.parts.chestClub;
+    if (o.arms === 'chest') { c.g.style.display = ''; const m = V.add(V.add(B.shC, V.mul(B.fwdC, 0.13)), V.mul(B.spineDir, -0.08)); const a = cam.proj(V.add(m, V.mul(B.latC, 0.48))), b = cam.proj(V.add(m, V.mul(B.latC, -0.48))); L(c.main, a, b); set(c.main, { 'stroke-width': 5 }); order.push([Math.min(a[2], b[2]) - 0.02, c.g]); }
+    else c.g.style.display = 'none'; }
+  order.sort((a, b) => b[0] - a[0]);
+  // re-stack only when the depth order changes
+  const key = order.map(o2 => o2[1].__i ?? (o2[1].__i = ++gid)).join(',');
+  if (key !== F.key) { for (const [, g] of order) F.fig.appendChild(g); F.key = key; F.fig.appendChild(F.splitHand); }
+  // ground shadow under the body
+  const sp = cam.proj([B.pel[0], 0, B.pel[2] + 0.1]);
+  set(F.shadow, { cx: sp[0], cy: Math.min(752, sp[1]) + 2, rx: (0.42 * cam.scale(sp[2])).toFixed(1), ry: J.fo ? 9 : 14 });
+  if (o.split && J.head2) { const q = [lerp(J.hand[0], J.head2[0], 0.12), lerp(J.hand[1], J.head2[1], 0.12)]; set(F.splitHand, { cx: q[0], cy: q[1], r: 9, opacity: 1 }); }
   if (o.trail) { F.pts.push(J.hand.map(Math.round).join(',')); if (F.pts.length > 70) F.pts.shift(); set(F.trail, { points: F.pts.join(' ') }); }
 }
 
@@ -267,35 +314,35 @@ function drawGuides(g, view, kind, A, T) {
     case 'wallBehind': vline(A.hip[0] - 31); break;
     case 'spineLine': el('line', { x1: A.hip[0] - (A.sh[0] - A.hip[0]) * 0.2, y1: A.hip[1] + (A.hip[1] - A.sh[1]) * 0.2, x2: A.head[0] + 20, y2: A.head[1] - 40, ...dash }, g); break;
     case 'headRing': el('circle', { cx: A.head[0], cy: A.head[1], r: 40, ...dash }, g); break;
-    case 'plane': { const ball = view === 'fo' ? [430, 745] : [470, 745], dx = A.hand[0] - ball[0], dy = A.hand[1] - ball[1]; el('line', { x1: ball[0] - dx * 0.15, y1: ball[1] - dy * 0.15, x2: ball[0] + dx * 2.6, y2: ball[1] + dy * 2.6, ...dash }, g); break; }
+    case 'plane': { const ball = A.ball, dx = A.hand[0] - ball[0], dy = A.hand[1] - ball[1]; el('line', { x1: ball[0] - dx * 0.15, y1: ball[1] - dy * 0.15, x2: ball[0] + dx * 2.6, y2: ball[1] + dy * 2.6, ...dash }, g); break; }
     case 'trailHip': vline(A.hipR[0] - 22); break;
     case 'leadHip': vline(A.hipL[0] + 22); break;
     case 'headLine': vline(A.head[0]); break;
-    case 'ballLine': vline(view === 'fo' ? 430 : 470); break;
+    case 'ballLine': vline(A.ball[0]); break;
   }
 }
 
 function drawProps(g, view, props = [], A) {
   const P = { stroke: C.prop, 'stroke-width': 6, fill: 'none', 'stroke-linecap': 'round' };
-  const ball = view === 'fo' ? [430, 742] : [470, 742];
+  const ball = A.ball;
   for (const p of props) {
     switch (p) {
-      case 'wall': el('rect', { x: A.hip[0] - 62, y: 280, width: 26, height: 480, fill: '#334155', stroke: C.prop, 'stroke-width': 2 }, g); break;
+      case 'wall': el('rect', { x: A.hip[0] - 62, y: 280, width: 26, height: 480, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); break;
       case 'chair': el('path', { d: `M${A.hip[0] - 40},${A.hip[1] - 70} L${A.hip[0] - 40},740 M${A.hip[0] - 40},610 L${A.hip[0] - 110},610 L${A.hip[0] - 110},740`, ...P }, g); break;
-      case 'headWall': { const x = A.head[0] + 34; el('rect', { x, y: 180, width: 24, height: 300, fill: '#334155', stroke: C.prop, 'stroke-width': 2 }, g); el('rect', { x: x - 10, y: A.head[1] - 18, width: 10, height: 36, rx: 4, fill: '#E2E8F0' }, g); break; }
-      case 'wallToes': el('rect', { x: 372, y: 250, width: 22, height: 510, fill: '#334155', stroke: C.prop, 'stroke-width': 2 }, g); break;
-      case 'stickTrail': el('line', { x1: A.hipR[0] - 34, y1: 360, x2: A.hipR[0] - 34, y2: 760, ...P, stroke: '#F5C518' }, g); break;
-      case 'stickLead': el('line', { x1: A.hipL[0] + 34, y1: 360, x2: A.hipL[0] + 34, y2: 760, ...P, stroke: '#F5C518' }, g); break;
+      case 'headWall': { const x = A.head[0] + 34; el('rect', { x, y: 180, width: 24, height: 300, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); el('rect', { x: x - 10, y: A.head[1] - 18, width: 10, height: 36, rx: 4, fill: '#E2E8F0' }, g); break; }
+      case 'wallToes': el('rect', { x: 372, y: 250, width: 22, height: 510, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); break;
+      case 'stickTrail': el('line', { x1: A.hipR[0] - 34, y1: 360, x2: A.hipR[0] - 34, y2: 760, ...P, stroke: '#D9A21B' }, g); break;
+      case 'stickLead': el('line', { x1: A.hipL[0] + 34, y1: 360, x2: A.hipL[0] + 34, y2: 760, ...P, stroke: '#D9A21B' }, g); break;
       case 'gateOut': el('rect', { x: ball[0] + 28, y: 722, width: 34, height: 22, rx: 9, fill: '#DC2626' }, g); break;
       case 'gateIn': el('rect', { x: ball[0] - 66, y: 726, width: 32, height: 20, rx: 8, fill: '#DC2626' }, g); break;
       case 'heelGate': el('circle', { cx: ball[0] - 34, cy: 744, r: 9, fill: '#fff', stroke: '#DC2626', 'stroke-width': 3 }, g); break;
-      case 'towel': el('rect', { x: ball[0] - 80, y: 738, width: 44, height: 10, rx: 3, fill: '#F1F5F9' }, g); break;
-      case 'teeFwd': el('path', { d: `M${ball[0] + 60},748 l0,-12 m-6,0 l12,0`, stroke: '#F5C518', 'stroke-width': 4 }, g); break;
-      case 'lowLine': el('line', { x1: ball[0], y1: 752, x2: ball[0], y2: 736, stroke: '#F5C518', 'stroke-width': 4 }, g); el('rect', { x: ball[0] + 2, y: 746, width: 44, height: 6, rx: 3, fill: '#7C5A2B', opacity: 0.8 }, g); break;
+      case 'towel': el('rect', { x: ball[0] - 80, y: 738, width: 44, height: 10, rx: 3, fill: '#FFFFFF', stroke: '#B9AE9C' }, g); break;
+      case 'teeFwd': el('path', { d: `M${ball[0] + 60},748 l0,-12 m-6,0 l12,0`, stroke: '#D9A21B', 'stroke-width': 4 }, g); break;
+      case 'lowLine': el('line', { x1: ball[0], y1: 752, x2: ball[0], y2: 736, stroke: '#D9A21B', 'stroke-width': 4 }, g); el('rect', { x: ball[0] + 2, y: 746, width: 44, height: 6, rx: 3, fill: '#7C5A2B', opacity: 0.8 }, g); break;
       case 'ballFoot': el('circle', { cx: view === 'fo' ? 314 : 284, cy: 736, r: 8, fill: '#fff' }, g); break;
       case 'board': el('rect', { x: 296, y: 740, width: 60, height: 8, rx: 2, fill: '#A16207' }, g); break;
       case 'spineClub': break; // drawn per frame
-      case 'circle': el('ellipse', { cx: A.head[0], cy: 760, rx: 50, ry: 12, stroke: '#F5C518', 'stroke-width': 3, fill: 'none' }, g); break;
+      case 'circle': el('ellipse', { cx: A.head[0], cy: 760, rx: 50, ry: 12, stroke: '#D9A21B', 'stroke-width': 3, fill: 'none' }, g); break;
     }
   }
 }
@@ -405,13 +452,12 @@ function player(root, build) {
 function buildScene(svg, view, ox, spec, P, color, label) {
   const g = el('g', { transform: `translate(${ox},0)` }, svg);
   el('line', { x1: VB[view][0] - 40, y1: 752, x2: VB[view][0] + VB[view][2] + 40, y2: 752, stroke: C.ground, 'stroke-width': 4 }, g);
-  const ball = view === 'fo' ? [430, 742] : [470, 742];
-  const A = pose(view, { ph: 'address', th: 0 }, P, spec);
+  const A = pose(view, { ph: 'address', th: 0 }, P, spec), ball = A.ball;
   drawProps(g, view, spec.props, A);
   for (const k of spec.guides || []) drawGuides(g, view, k, A);
-  el('circle', { cx: ball[0], cy: ball[1], r: 9, fill: '#fff' }, g);
+  el('circle', { cx: ball[0], cy: ball[1], r: 8, fill: '#fff', stroke: '#B9AE9C', 'stroke-width': 1.5 }, g);
   let spineClub = null;
-  if ((spec.props || []).includes('spineClub')) spineClub = el('line', { stroke: '#F5C518', 'stroke-width': 6, 'stroke-linecap': 'round' }, g);
+  if ((spec.props || []).includes('spineClub')) spineClub = el('line', { stroke: '#D9A21B', 'stroke-width': 6, 'stroke-linecap': 'round' }, g);
   const F = makeFigure(g, color, spec);
   if (label) el('text', { x: VB[view][0] + 16, y: VB[view][1] + 40, 'text-anchor': 'start', fill: color, 'font-size': 34, 'font-weight': 700, 'font-family': 'system-ui, sans-serif' }, g).textContent = label;
   return { F, spineClub, g };
@@ -424,7 +470,7 @@ function mountFault(root, id) {
   const view = spec.view, [x0, y0, w, h] = VB[view];
   root.innerHTML = `<svg viewBox="${x0} ${y0} ${w * 2} ${h}" role="img" aria-label="Animation: your swing with this fault next to the corrected swing"></svg><div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${spec.watch.replace(/[&<>]/g, '')}</span></div>`;
   const svg = root.querySelector('svg');
-  el('rect', { x: x0 + w - 1, y: y0 + 20, width: 2, height: h - 40, fill: '#ffffff22' }, svg);
+  el('rect', { x: x0 + w - 1, y: y0 + 20, width: 2, height: h - 40, fill: '#00000014' }, svg);
   const mk = (P, color, label, ox, tmp) => ({ ...buildScene(svg, view, ox, { ...spec, ...tmp }, P, color, label), P, tmp: { ...spec, ...tmp } });
   const yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {});
   const fix = mk({}, C.fix, 'The fix', w, spec.fixTop ? { top: spec.fixTop } : {});

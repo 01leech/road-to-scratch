@@ -126,7 +126,7 @@ function draw3D(g, w, W, H, yaw, color) {
 
 // ---------- the component ----------
 // ctx: { v (video element, already has its src), frames, world (array|null), masks ({w,h,rle}|null), sw, clip, view,
-//        handed, faults, FAULTS, esc, onFrame(g, t, scale) (extra drawing on the video, e.g. the tracer), drawSkeleton, drawPath, maskImage }
+//        handed, faults, FAULTS, esc, onFrame(g, t, scale) (extra drawing in video pixels × scale, e.g. the tracer; drawn on the video and on the scan), drawSkeleton, drawPath, maskImage }
 export function mountReplay(root, ctx) {
   const { v, frames, sw, clip, esc } = ctx, fps = clip.fps;
   const ser = series(frames, sw, ctx.view, ctx.handed) || [];
@@ -241,7 +241,14 @@ export function mountReplay(root, ctx) {
       if (!drag) yaw += 0.004;
       if (w) draw3D(sg, w, W, H, yaw, '#2E5E3E');
     } else {
-      const s = Math.min(W / crop.w, H / crop.h), ox = (W - crop.w * s) / 2 - crop.x * s, oy = (H - crop.h * s) / 2 - crop.y * s;
+      // widen the view to take in the shot tracer (only the part inside the camera frame)
+      const fp = (ctx.flightPts && ctx.flightPts()) || [], cr = { ...crop };
+      if (fp.length) {
+        let x0 = cr.x, y0 = cr.y, x1 = cr.x + cr.w, y1 = cr.y + cr.h;
+        for (const [x, y] of fp) { const cx = Math.max(0, Math.min(clip.w, x)), cy = Math.max(0, Math.min(clip.h, y)); x0 = Math.min(x0, cx); x1 = Math.max(x1, cx); y0 = Math.min(y0, cy); y1 = Math.max(y1, cy); }
+        Object.assign(cr, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      }
+      const s = Math.min(W / cr.w, H / cr.h), ox = (W - cr.w * s) / 2 - cr.x * s, oy = (H - cr.h * s) / 2 - cr.y * s;
       // floor grid
       sg.strokeStyle = 'rgba(70,50,20,.08)'; sg.lineWidth = 1;
       const gy = H * 0.84; for (let y = gy; y < H; y += 10 * d2) { sg.beginPath(); sg.moveTo(0, y); sg.lineTo(W, y); sg.stroke(); }
@@ -274,6 +281,7 @@ export function mountReplay(root, ctx) {
       if (cp && f) { const hx2 = ox + (X(f, LM.LW) + X(f, LM.RW)) / 2 * s, hy2 = oy + (Y(f, LM.LW) + Y(f, LM.RW)) / 2 * s; sg.strokeStyle = '#3A2F25'; sg.lineWidth = 2 * d2; sg.beginPath(); sg.moveTo(hx2, hy2); sg.lineTo(ox + cp[0] * s, oy + cp[1] * s); sg.stroke(); sg.fillStyle = COLORS[0]; sg.beginPath(); sg.arc(ox + cp[0] * s, oy + cp[1] * s, 3.5 * d2, 0, 7); sg.fill(); }
       const bp = ball || (club[sw.address - sw.start] || null);
       if (bp && i <= sw.impact) { sg.fillStyle = '#2E7A4B'; sg.beginPath(); sg.arc(ox + bp[0] * s, oy + bp[1] * s, 4 * d2, 0, 7); sg.fill(); }
+      if (ctx.onFrame) { sg.save(); sg.translate(ox, oy); ctx.onFrame(sg, t, s); sg.restore(); } // shot tracer on the scan too
     }
     lastT = t;
     'requestVideoFrameCallback' in v && !v.paused ? v.requestVideoFrameCallback(render) : requestAnimationFrame(render);

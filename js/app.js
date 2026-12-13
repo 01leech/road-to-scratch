@@ -10,7 +10,7 @@ import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-f';
+export const VERSION = '2026.12.14-g';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -466,6 +466,7 @@ async function mountPlayer(s, swIdx) {
     v, frames, world, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
     faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage,
     ball: sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : null,
+    flightPts: () => flightPts,
     onFrame: (g, t, sc) => { if (flightPts.length && t >= tImp) { const k = (t - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), sc); } },
   });
 }
