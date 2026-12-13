@@ -1,4 +1,4 @@
-import { analyze } from './analysis.js';
+import { analyze, summarize, diagnose } from './analysis.js';
 import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
@@ -107,7 +107,7 @@ async function run(files) {
   const status = (t, p) => { if ($('#jobS')) $('#jobS').textContent = t; if (p !== undefined && $('#jobP')) $('#jobP').style.width = (p * 100).toFixed(1) + '%'; };
   const id = uid();
   const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, club: settings.club,
-    handed: settings.handed, clips: [], swings: [], view: null };
+    handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
     store.persist();
     for (let ci = 0; ci < files.length; ci++) {
@@ -118,6 +118,7 @@ async function run(files) {
       status('Finding swings and measuring…', 1);
       const res = analyze(tr.frames, tr.fps, { view: settings.view });
       session.view ||= res.view;
+      session.rejected.push(...(res.rejected || []).map(r => ({ ...r, clip: ci })));
       const key = `${id}:${ci}`;
       liveClips.set(key, files[ci]);
       session.clips.push({ key, name: files[ci].name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
@@ -135,16 +136,17 @@ async function run(files) {
       URL.revokeObjectURL(v.src);
     }
     if (!session.swings.length) {
-      status('No full swings were found. Check that your whole body is in frame and the camera is still, then try again.', 0);
+      const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
+      status('No full swings were found.' + (why.length ? ' Movements that looked like swings were skipped because: ' + why.join('; ') + '.' : '') + ' Check that your whole body is in frame and the camera is still. iPhone slow-motion clips should be exported at full frame rate (share the original, not a 30 fps copy).', 0);
       $('#jobT').textContent = 'No swings found';
       busy = null;
       return;
     }
     // Session-level summary over all clips' swings
-    const { diagnose } = await import('./analysis.js');
-    const summary = summarize(session.swings);
+    const usable = session.swings.filter(s => !s.lowConfidence);
+    const summary = summarize(usable.length ? usable : session.swings);
     const dx = diagnose(summary, session.view, session.swings);
-    Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, swingCount: session.swings.length });
+    Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length, usableCount: usable.length });
     await store.put('sessions', session);
     sessions.unshift(session);
     busy = null;
@@ -158,17 +160,6 @@ async function run(files) {
   }
 }
 
-function summarize(swings) {
-  const out = {};
-  const keys = Object.keys(swings[0].metrics).filter(k => typeof swings[0].metrics[k] === 'number' && !/^to/.test(k));
-  for (const k of keys) {
-    const v = swings.map(s => s.metrics[k]).filter(Number.isFinite);
-    if (!v.length) continue;
-    const m = v.reduce((a, b) => a + b, 0) / v.length;
-    out[k] = { mean: +m.toFixed(3), std: +Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length).toFixed(3), n: v.length };
-  }
-  return out;
-}
 
 // ---------------- Session report ----------------
 const fmtMetric = (k, v) => {
@@ -256,6 +247,10 @@ async function renderSession(id) {
 
   ${prios.length > 1 ? `<section class="card"><h3>Also work on</h3>${prios.slice(1).map(p => `<details><summary>${esc(FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
+  ${(s.usableCount !== undefined && s.usableCount < s.swingCount) || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
+    ${s.usableCount < s.swingCount ? `<li>${s.swingCount - s.usableCount} of ${s.swingCount} swings were tracked with low confidence (hidden body parts, low frame rate or tracking gaps) and left out of the averages and diagnosis.</li>` : ''}
+    ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
+  </ul></section>` : ''}
   <section class="card"><h3>What a single camera can't see</h3><p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
     <div class="row"><button class="btn small" id="csv">Download numbers (CSV)</button><button class="btn small danger" id="del">Delete session</button></div></section>`;
 

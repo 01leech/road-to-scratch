@@ -59,7 +59,7 @@ const seek = (v, t) => new Promise(res => {
 export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress = () => {}, signal } = {}) {
   const lm = await loadModel(quality, onProgress);
   const srcFps = await estimateFps(v);
-  const fps = Math.min(srcFps, maxFps);
+  const fps = Math.min(srcFps, quality === 'heavy' ? Math.max(maxFps, 120) : maxFps);
   const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
   const W = Math.round(v.videoWidth * scale), H = Math.round(v.videoHeight * scale);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
