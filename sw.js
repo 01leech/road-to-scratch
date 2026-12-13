@@ -1,0 +1,20 @@
+// Offline support: cache the app shell and the pose model after the first visit.
+const CACHE = 'swing-lab-v1';
+const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/analysis.js', 'js/coach.js', 'js/pose.js', 'js/store.js',
+  'lib/vision_bundle.mjs', 'lib/wasm/vision_wasm_internal.js', 'lib/wasm/vision_wasm_internal.wasm',
+  'models/pose_landmarker_full.task', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png'];
+self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  // network first for the app code (so updates arrive), cache first for big binaries
+  const big = /\.(wasm|task)$/.test(e.request.url);
+  e.respondWith((async () => {
+    const c = await caches.open(CACHE);
+    if (big) { const hit = await c.match(e.request); if (hit) return hit; }
+    try { const r = await fetch(e.request); if (r.ok) c.put(e.request, r.clone()); return r; }
+    catch { return (await c.match(e.request, { ignoreSearch: true })) || (await c.match('index.html')); }
+  })());
+});

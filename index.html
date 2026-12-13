@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Swing Lab</title>
+<meta name="description" content="Golf swing analyzer: film your swing, get measured feedback and a coach-level plan to fix it. Runs entirely on your device.">
+<meta name="theme-color" content="#0E3B2C">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <a href="#analyze" class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#F5C518"/><path d="M12 25V6l10 4-10 4" fill="none" stroke="#0E3B2C" stroke-width="2.4" stroke-linejoin="round"/></svg>Swing Lab</a>
+  <span id="netnote" class="muted small"></span>
+</header>
+
+<main id="view" tabindex="-1"></main>
+
+<nav class="tabs" aria-label="Sections">
+  <a href="#analyze" data-tab="analyze"><svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3v13H4z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/></svg>Analyze</a>
+  <a href="#progress" data-tab="progress"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Progress</a>
+  <a href="#plan" data-tab="plan"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5"/></svg>Plan</a>
+  <a href="#course" data-tab="course"><svg viewBox="0 0 24 24"><path d="M7 21V3l10 4-10 4M3 21h18"/></svg>Course</a>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

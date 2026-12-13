@@ -1,0 +1,490 @@
+import { analyze } from './analysis.js';
+import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
+import * as store from './store.js';
+
+const $ = (s, el = document) => el.querySelector(s);
+const view = $('#view');
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); };
+const fmtDate = ts => new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+let settings = { handed: 'right', quality: 'full', saveVideo: true, view: 'auto', club: '7-iron' };
+let stats = {}, clubs = DEFAULT_CLUBS.map(c => ({ ...c }));
+let sessions = [];
+const liveClips = new Map(); // key -> File (videos analysed in this visit)
+let busy = null;
+
+async function boot() {
+  try {
+    settings = { ...settings, ...(await store.get('kv', 'settings') || {}) };
+    stats = (await store.get('kv', 'stats')) || {};
+    clubs = (await store.get('kv', 'clubs')) || clubs;
+    sessions = (await store.all('sessions')).sort((a, b) => b.date - a.date);
+  } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
+  window.addEventListener('hashchange', route);
+  route();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  const net = () => { $('#netnote').textContent = navigator.onLine ? '' : 'Offline · still works'; };
+  addEventListener('online', net); addEventListener('offline', net); net();
+}
+const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
+
+function route() {
+  const h = location.hash.slice(1) || 'analyze';
+  const tab = h.startsWith('session-') ? 'progress' : h;
+  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  if (h.startsWith('session-')) renderSession(h.slice(8));
+  else if (h === 'progress') renderProgress();
+  else if (h === 'plan') renderPlan();
+  else if (h === 'course') renderCourse();
+  else renderAnalyze();
+  view.focus({ preventScroll: true });
+  scrollTo(0, 0);
+}
+
+// ---------------- Analyze ----------------
+const GOLFER_SVG = `<svg class="art" viewBox="0 0 200 220" aria-hidden="true"><g fill="none" stroke="#F5C518" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><circle cx="88" cy="38" r="15" fill="#F5C518" stroke="none"/><path d="M92 56 L104 112 L92 160 L80 206 M104 112 L124 158 L132 206 M96 70 L70 64 L52 30 M96 70 L74 70 L52 30"/><path d="M52 30 L150 4" stroke="#fff" stroke-width="4"/></g><path d="M40 110 C60 40 120 20 150 4" fill="none" stroke="#38BDF8" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/><path d="M150 4 C130 60 90 120 120 190" fill="none" stroke="#F43F5E" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/></svg>`;
+
+function renderAnalyze() {
+  const last = sessions[0];
+  view.innerHTML = `
+  <section class="card hero">
+    ${GOLFER_SVG}
+    <h1>Film it. Measure it. Fix it.</h1>
+    <p>Record or upload swing videos. Swing Lab tracks your body frame by frame, measures tempo, posture, hand path and pivot, then tells you what to work on and exactly how.</p>
+    <div class="row">
+      <label class="btn primary">Record a swing<input id="cam" type="file" accept="video/*" capture="environment"></label>
+      <label class="btn ghost">Choose videos<input id="pick" type="file" accept="video/*" multiple></label>
+    </div>
+  </section>
+  <section class="card" id="job" hidden>
+    <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
+    <button class="btn small" id="cancel">Cancel</button>
+  </section>
+  <section class="card">
+    <h3>Settings for this video</h3>
+    <div class="opts">
+      <label class="f">Camera angle<select id="o-view"><option value="auto">Detect automatically</option><option value="dtl">Down the line (behind)</option><option value="fo">Face on (in front)</option></select></label>
+      <label class="f">Club<select id="o-club">${['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'].map(c => `<option>${c}</option>`).join('')}</select></label>
+      <label class="f">Accuracy<select id="o-q"><option value="full">Standard (faster)</option><option value="heavy">High (slower, best for slow-motion)</option></select></label>
+      <label class="f">You swing<select id="o-hand"><option value="right">Right-handed</option><option value="left">Left-handed</option></select></label>
+    </div>
+    <p></p><label class="check"><input type="checkbox" id="o-save"> Keep the video on this device for playback</label>
+  </section>
+  <section class="grid">
+    <div class="card"><h3>How to film</h3><ul class="tips">
+      <li><b>Down the line:</b> phone behind you, on the line from your hands to the target, at hand height. Best for posture, early extension and swing path.</li>
+      <li><b>Face on:</b> phone square to your chest, at belt height. Best for sway, weight shift, lead arm and spine tilt.</li>
+      <li>Use a tripod. Whole body and club in frame the entire swing; don't move the camera.</li>
+      <li>Slow motion (120 or 240 fps) gives far better timing numbers than 30 fps.</li>
+      <li>One video can hold many swings: they are found automatically. Walk out of frame between balls if you like.</li>
+    </ul></div>
+    <div class="card"><h3>Latest session</h3>${last ? `<p><b>${esc(last.name)}</b><br><span class="muted">${fmtDate(last.date)} · ${last.swingCount} swings · ${last.view === 'fo' ? 'face on' : 'down the line'}</span></p>
+      ${last.faults[0] ? `<p>Top priority: <b>${esc(FAULTS[last.faults[0].id]?.name || last.faults[0].id)}</b></p>` : '<p>No major faults found.</p>'}
+      <a class="btn small" href="#session-${esc(last.id)}">Open report</a>` : '<p class="muted">Your analysed sessions will appear here.</p>'}</div>
+  </section>`;
+  $('#o-view').value = settings.view; $('#o-club').value = settings.club; $('#o-q').value = settings.quality; $('#o-hand').value = settings.handed; $('#o-save').checked = settings.saveVideo;
+  const sync = () => { Object.assign(settings, { view: $('#o-view').value, club: $('#o-club').value, quality: $('#o-q').value, handed: $('#o-hand').value, saveVideo: $('#o-save').checked }); saveKV('settings', settings); };
+  view.querySelectorAll('select,#o-save').forEach(el => el.addEventListener('change', sync));
+  const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
+  $('#cam').addEventListener('change', go); $('#pick').addEventListener('change', go);
+  $('#cancel').addEventListener('click', () => busy && busy.abort());
+  if (busy) toast('An analysis is already running.');
+}
+
+async function run(files) {
+  if (busy) return toast('Please wait for the current analysis.');
+  const { openVideo, trackVideo, grabFrame } = await import('./pose.js');
+  busy = new AbortController();
+  const job = $('#job'); job.hidden = false; job.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const status = (t, p) => { if ($('#jobS')) $('#jobS').textContent = t; if (p !== undefined && $('#jobP')) $('#jobP').style.width = (p * 100).toFixed(1) + '%'; };
+  const id = uid();
+  const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, club: settings.club,
+    handed: settings.handed, clips: [], swings: [], view: null };
+  try {
+    store.persist();
+    for (let ci = 0; ci < files.length; ci++) {
+      $('#jobT').textContent = files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing';
+      const v = await openVideo(files[ci]);
+      const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: busy.signal });
+      console.info('pose frames', tr.frames.filter(Boolean).length, '/', tr.frames.length, 'fps', tr.fps);
+      status('Finding swings and measuring…', 1);
+      const res = analyze(tr.frames, tr.fps, { view: settings.view });
+      session.view ||= res.view;
+      const key = `${id}:${ci}`;
+      liveClips.set(key, files[ci]);
+      session.clips.push({ key, name: files[ci].name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
+      for (const sw of res.swings) {
+        sw.clip = ci;
+        const shots = {};
+        if (session.swings.length < 24) {
+          for (const k of ['address', 'top', 'impact', 'finish']) shots[k] = await grabFrame(v, (sw[k] + 0.5) / tr.fps, tr.frames[sw[k]], { width: 300 });
+          shots.path = await grabFrame(v, (sw.address + 0.5) / tr.fps, null, { width: 360, path: sw.handPath });
+        }
+        session.swings.push({ ...sw, shots });
+      }
+      await store.put('poses', { fps: tr.fps, frames: store.packFrames(tr.frames) }, key);
+      if (settings.saveVideo) await store.put('videos', files[ci], key).catch(() => toast('Not enough space to keep the video.'));
+      URL.revokeObjectURL(v.src);
+    }
+    if (!session.swings.length) {
+      status('No full swings were found. Check that your whole body is in frame and the camera is still, then try again.', 0);
+      $('#jobT').textContent = 'No swings found';
+      busy = null;
+      return;
+    }
+    // Session-level summary over all clips' swings
+    const { diagnose } = await import('./analysis.js');
+    const summary = summarize(session.swings);
+    const dx = diagnose(summary, session.view, session.swings);
+    Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, swingCount: session.swings.length });
+    await store.put('sessions', session);
+    sessions.unshift(session);
+    busy = null;
+    location.hash = 'session-' + id;
+  } catch (e) {
+    busy = null;
+    if (e.name === 'AbortError') { status('Cancelled.', 0); $('#jobT').textContent = 'Cancelled'; return; }
+    console.error(e);
+    $('#jobT').textContent = 'Something went wrong';
+    status(e.message || String(e), 0);
+  }
+}
+
+function summarize(swings) {
+  const out = {};
+  const keys = Object.keys(swings[0].metrics).filter(k => typeof swings[0].metrics[k] === 'number' && !/^to/.test(k));
+  for (const k of keys) {
+    const v = swings.map(s => s.metrics[k]).filter(Number.isFinite);
+    if (!v.length) continue;
+    const m = v.reduce((a, b) => a + b, 0) / v.length;
+    out[k] = { mean: +m.toFixed(3), std: +Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length).toFixed(3), n: v.length };
+  }
+  return out;
+}
+
+// ---------------- Session report ----------------
+const fmtMetric = (k, v) => {
+  const info = METRIC_INFO[k] || { unit: '' };
+  if (!Number.isFinite(v)) return '–';
+  if (info.pct) return Math.round(v * 100) + '%';
+  const d = Math.abs(v) >= 10 ? 0 : Math.abs(v) >= 1 ? 1 : 2;
+  return v.toFixed(d) + (info.unit || '');
+};
+const status = (k, v) => {
+  const g = METRIC_INFO[k]?.good; if (!g || !Number.isFinite(v)) return '';
+  const span = g[1] - g[0];
+  return v >= g[0] && v <= g[1] ? '<span class="tag ok">Good</span>' : (v >= g[0] - span * 0.5 && v <= g[1] + span * 0.5) ? '<span class="tag warn">Close</span>' : '<span class="tag bad">Work on</span>';
+};
+
+function fixHTML(id, extra = '') {
+  const f = FAULTS[id]; if (!f) return '';
+  return `<div class="fix">${extra}
+    <p>${esc(f.what)}</p>
+    <h4>What it does to the ball</h4><p>${esc(f.flight)}</p>
+    <h4>Why it happens</h4><ul>${f.causes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+    <h4>Checkpoints</h4><ul>${f.checkpoints.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+    <h4>Feels</h4><ul>${f.feels.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
+    <h4>Drills</h4>${f.drills.map(d => `<div class="drill"><b>${esc(d.name)}</b>${esc(d.how)}<br><em>${esc(d.reps)}</em></div>`).join('')}
+    <h4>How to progress</h4><p>${esc(f.progression)}</p>
+    <h4>You've fixed it when</h4><p>${esc(f.verify)}</p>
+    ${f.statNote ? `<h4>In your Arccos stats</h4><p>${esc(f.statNote)}</p>` : ''}
+  </div>`;
+}
+
+async function renderSession(id) {
+  const s = sessions.find(x => x.id === id);
+  if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
+  const prev = sessions.find(x => x.view === s.view && x.date < s.date);
+  const prios = priorities(s.faults, stats, s.handed);
+  const top = prios[0];
+  const S = s.summary;
+  const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
+  const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
+  view.innerHTML = `
+  <p><a href="#progress">← All sessions</a></p>
+  <h1 id="sname">${esc(s.name)}</h1>
+  <p class="muted">${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'} · ${s.clips.length} video${s.clips.length > 1 ? 's' : ''}
+   <button class="btn small" id="rename">Rename</button></p>
+  <div class="kpis">
+    ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
+    ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing ±${S.downswing_s.std.toFixed(2)}</span></div>` : ''}
+    ${S.spine_loss_impact ? `<div class="kpi"><b>${S.spine_loss_impact.mean.toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
+    ${S.hip_slide_impact ? `<div class="kpi"><b>${S.hip_slide_impact.mean.toFixed(2)}</b><span>Hip shift to lead side (TL)</span></div>` : ''}
+    <div class="kpi"><b>${s.faults.length}</b><span>Things to work on</span></div>
+  </div>
+  ${top ? `<section class="card prio"><span class="tag">Priority #1</span><h2>${esc(FAULTS[top.id]?.name || top.id)}</h2>
+    <div class="sev" title="Severity"><i style="width:${Math.round(top.severity * 100)}%"></i></div>
+    <p><b>Measured:</b> ${esc(top.evidence)}</p>${top.why.length ? `<p><b>Course link:</b> ${esc(top.why.join('; '))}.</p>` : ''}
+    <details><summary>Exactly how to fix it</summary>${fixHTML(top.id)}</details></section>`
+    : '<section class="card prio"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between"><h3>Watch your swing</h3>
+      <select id="swsel" style="width:auto">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}</option>`).join('')}</select></div>
+    <div id="playerWrap"></div>
+  </section>
+
+  ${best.length ? `<section class="card"><h3>Key positions</h3><div class="strip" id="strip"></div>
+    <h3 style="margin-top:14px">Hand path</h3><p class="muted small"><span style="color:var(--blue)">■</span> backswing <span style="color:var(--rose)">■</span> downswing. A red line outside (toward the ball) the blue one means over the top.</p>
+    <div class="strip" id="paths"></div></section>` : ''}
+
+  <section class="card"><h3>Your numbers</h3><p class="muted small">Average of ${s.swingCount} swings ± how much they vary. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
+    <div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>You</th><th>Varies</th>${prev ? '<th>Change</th>' : ''}<th>Target</th><th></th></tr></thead><tbody>
+    ${keyList.map(k => { const info = METRIC_INFO[k]; const v = S[k].mean; const pv = prev?.summary?.[k]?.mean;
+      return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">±${fmtMetric(k, S[k].std).replace(/^-/, '')}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
+    </tbody></table></div></section>
+
+  <section class="card"><h3>Swing by swing</h3><div class="row" id="chartPick"></div><svg class="chart" id="swChart"></svg></section>
+
+  ${prios.length > 1 ? `<section class="card"><h3>Also work on</h3>${prios.slice(1).map(p => `<details><summary>${esc(FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
+  ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
+  <section class="card"><h3>What a single camera can't see</h3><p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
+    <div class="row"><button class="btn small" id="csv">Download numbers (CSV)</button><button class="btn small danger" id="del">Delete session</button></div></section>`;
+
+  // key-position strip
+  if (best.length) {
+    const rep = best[0];
+    $('#strip').innerHTML = ['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k} position" src="${rep.shots[k]}"><figcaption>${k[0].toUpperCase() + k.slice(1)}</figcaption></figure>`).join('');
+    $('#paths').innerHTML = best.map((w, i) => `<figure><img alt="hand path swing ${i + 1}" src="${w.shots.path}"><figcaption>Swing ${s.swings.indexOf(w) + 1}</figcaption></figure>`).join('');
+  }
+  // per-swing chart
+  const chartKeys = ['tempo', 'downswing_s', 'backswing_s', 'spine_loss_impact', 'pelvis_to_ball', 'path_offset', 'head_down_impact', 'hip_sway_top', 'hip_slide_impact', 'lead_arm_top'].filter(k => S[k]);
+  let ck = chartKeys[0];
+  const drawSw = () => {
+    lineChart($('#swChart'), s.swings.map((w, i) => ({ x: `${i + 1}`, y: w.metrics[ck] })), METRIC_INFO[ck], 'bars');
+  };
+  $('#chartPick').innerHTML = `<select id="ckSel" style="width:auto">${chartKeys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('')}</select>`;
+  $('#ckSel').addEventListener('change', e => { ck = e.target.value; drawSw(); });
+  if (ck) { drawSw(); const chartRO = new ResizeObserver(() => { if (!$('#swChart')) return chartRO.disconnect(); drawSw(); }); chartRO.observe($('#swChart')); }
+
+  $('#rename').addEventListener('click', () => {
+    const h = $('#sname'); h.contentEditable = 'true'; h.focus();
+    const done = async () => { h.contentEditable = 'false'; s.name = h.textContent.trim().slice(0, 80) || s.name; h.textContent = s.name; await store.put('sessions', s); };
+    h.addEventListener('blur', done, { once: true });
+    h.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); h.blur(); } });
+  });
+  $('#csv').addEventListener('click', () => downloadCSV(s));
+  $('#del').addEventListener('click', async () => {
+    const b = $('#del');
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to delete'; return; }
+    await store.del('sessions', s.id);
+    for (const c of s.clips) { await store.del('poses', c.key); await store.del('videos', c.key); }
+    sessions = sessions.filter(x => x !== s);
+    location.hash = 'progress';
+  });
+  $('#swsel').addEventListener('change', e => mountPlayer(s, +e.target.value));
+  mountPlayer(s, 0);
+}
+
+// Video player with skeleton + hand-path overlay
+async function mountPlayer(s, swIdx) {
+  const wrap = $('#playerWrap'); if (!wrap) return;
+  const sw = s.swings[swIdx], clip = s.clips[sw.clip];
+  const file = liveClips.get(clip.key) || await store.get('videos', clip.key).catch(() => null);
+  if (!file) {
+    wrap.innerHTML = sw.shots?.top ? `<p class="muted small">The video wasn't kept on this device, so here are the key frames.</p><div class="strip">${['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k}" src="${sw.shots[k]}"><figcaption>${k}</figcaption></figure>`).join('')}</div>` : '<p class="muted">Video not kept on this device.</p>';
+    return;
+  }
+  const poseRec = await store.get('poses', clip.key).catch(() => null);
+  const frames = poseRec ? store.unpackFrames(poseRec.frames) : [];
+  const { drawSkeleton, drawPath } = await import('./pose.js');
+  wrap.innerHTML = `<div class="player"><video playsinline muted loop></video><canvas></canvas></div>
+    <div class="row" style="margin-top:10px">
+      <div class="seg" id="spd"><button data-r="1">1×</button><button data-r="0.5">½×</button><button data-r="0.25" class="on">¼×</button><button data-r="0.1">⅒×</button></div>
+      <div class="seg" id="jump"><button data-k="address">Address</button><button data-k="top">Top</button><button data-k="impact">Impact</button><button data-k="finish">Finish</button></div>
+      <button class="btn small" id="pp">Pause</button>
+      <label class="check small"><input type="checkbox" id="ov" checked> Overlay</label>
+    </div>`;
+  const v = $('video', wrap), c = $('canvas', wrap), g = c.getContext('2d');
+  if (wrap._url) URL.revokeObjectURL(wrap._url);
+  v.src = wrap._url = URL.createObjectURL(file);
+  const t0 = sw.start / clip.fps, t1 = (sw.end + 1) / clip.fps;
+  v.playbackRate = 0.25;
+  const fit = () => { c.width = v.clientWidth; c.height = v.clientHeight; c.style.left = v.offsetLeft + 'px'; c.style.top = v.offsetTop + 'px'; };
+  const draw = () => {
+    if (!v.isConnected) return;
+    if (c.width !== v.clientWidth) fit();
+    g.clearRect(0, 0, c.width, c.height);
+    if (v.currentTime >= t1 || v.currentTime < t0 - 0.05) v.currentTime = t0;
+    if ($('#ov').checked) {
+      const sc = c.width / clip.w, i = Math.round(v.currentTime * clip.fps - 0.5);
+      drawPath(g, sw.handPath, sc, i - sw.address);
+      if (frames[i]) drawSkeleton(g, frames[i], sc);
+    }
+    'requestVideoFrameCallback' in v && !v.paused ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+  };
+  v.addEventListener('loadedmetadata', () => { v.currentTime = t0; fit(); v.play().catch(() => {}); draw(); }, { once: true });
+  $('#spd').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.playbackRate = +b.dataset.r; $('#spd').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#jump').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.pause(); $('#pp').textContent = 'Play'; v.currentTime = (sw[b.dataset.k] + 0.5) / clip.fps; });
+  $('#pp').addEventListener('click', () => { if (v.paused) { v.play(); $('#pp').textContent = 'Pause'; draw(); } else { v.pause(); $('#pp').textContent = 'Play'; } });
+  v.addEventListener('seeked', () => v.paused && draw());
+}
+
+function downloadCSV(s) {
+  const keys = Object.keys(s.swings[0].metrics);
+  const rows = [['swing', 'video', ...keys].join(','), ...s.swings.map((w, i) => [i + 1, JSON.stringify(s.clips[w.clip].name), ...keys.map(k => w.metrics[k])].join(','))];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
+  a.download = `swing-lab-${s.name.replace(/[^\w-]+/g, '_')}.csv`;
+  a.click();
+}
+
+// ---------------- Charts ----------------
+function lineChart(svg, pts, info = {}, kind = 'line') {
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 180, P = { l: 44, r: 10, t: 12, b: 24 };
+  const ys = pts.map(p => p.y).filter(Number.isFinite);
+  if (!ys.length) { svg.innerHTML = ''; return; }
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  if (info.good) { lo = Math.min(lo, info.good[0]); hi = Math.max(hi, info.good[1]); }
+  if (kind === 'bars') lo = Math.min(lo, 0);
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const pad = (hi - lo) * 0.08; lo -= kind === 'bars' && lo === 0 ? 0 : pad; hi += pad;
+  const X = i => P.l + (pts.length === 1 ? (W - P.l - P.r) / 2 : i * (W - P.l - P.r) / (pts.length - 1));
+  const Y = v => P.t + (hi - v) / (hi - lo) * (H - P.t - P.b);
+  let out = '';
+  if (info.good) out += `<rect x="${P.l}" width="${W - P.l - P.r}" y="${Y(info.good[1])}" height="${Math.max(0, Y(info.good[0]) - Y(info.good[1]))}" fill="var(--ok)" opacity=".14"/>`;
+  for (const t of [lo + pad, (lo + hi) / 2, hi - pad]) out += `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--line)"/><text x="${P.l - 6}" y="${Y(t) + 4}" text-anchor="end">${fmtMetric('', t)}</text>`;
+  if (kind === 'bars') {
+    const bw = Math.max(4, Math.min(36, (W - P.l - P.r) / pts.length * 0.6));
+    const x0 = i => P.l + (i + 0.5) * (W - P.l - P.r) / pts.length;
+    pts.forEach((p, i) => { if (!Number.isFinite(p.y)) return; const y = Y(p.y), y0 = Y(Math.max(lo, 0));
+      out += `<rect x="${x0(i) - bw / 2}" y="${Math.min(y, y0)}" width="${bw}" height="${Math.abs(y0 - y)}" rx="3" fill="var(--green2)"/>`; });
+    const step = Math.ceil(pts.length / Math.max(1, Math.floor((W - P.l) / 34)));
+    pts.forEach((p, i) => { if (i % step === 0) out += `<text x="${x0(i)}" y="${H - 6}" text-anchor="middle">${esc(p.x)}</text>`; });
+  } else {
+    const d = pts.map((p, i) => Number.isFinite(p.y) ? `${X(i)},${Y(p.y)}` : null).filter(Boolean).join(' ');
+    out += `<polyline points="${d}" fill="none" stroke="var(--green2)" stroke-width="2.5"/>`;
+    pts.forEach((p, i) => { if (Number.isFinite(p.y)) out += `<circle cx="${X(i)}" cy="${Y(p.y)}" r="4" fill="var(--green2)"/>`; });
+    const step = Math.ceil(pts.length / Math.max(1, Math.floor((W - P.l) / 70)));
+    pts.forEach((p, i) => { if (i % step === 0 || i === pts.length - 1) out += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle">${esc(p.x)}</text>`; });
+  }
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.innerHTML = out;
+}
+
+// ---------------- Progress ----------------
+function renderProgress() {
+  if (!sessions.length) { view.innerHTML = `<div class="card empty"><h2>No sessions yet</h2><p class="muted">Analyse a swing video and your history and trends will build up here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>`; return; }
+  const vSel = sessions.some(s => s.view === 'dtl') ? 'dtl' : 'fo';
+  view.innerHTML = `<h1>Progress</h1>
+  <section class="card"><div class="row" style="justify-content:space-between"><h3>Trend</h3>
+    <div class="row"><div class="seg" id="pv"><button data-v="dtl">Down the line</button><button data-v="fo">Face on</button></div><select id="pm" style="width:auto"></select></div></div>
+    <svg class="chart" id="trend"></svg><p class="muted small" id="trendNote"></p></section>
+  <section class="card list"><h3>All sessions</h3>${sessions.map(s => `<a class="sess" href="#session-${esc(s.id)}"><span><b>${esc(s.name)}</b><br><span class="muted small">${fmtDate(s.date)} · ${s.swingCount} swings · ${s.view === 'fo' ? 'face on' : 'down the line'}</span></span><span class="muted small">${s.faults[0] ? esc(FAULTS[s.faults[0].id]?.area || '') : 'Clean'}</span></a>`).join('')}</section>`;
+  let pv = vSel;
+  const draw = () => {
+    $('#pv').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === pv));
+    const list = sessions.filter(s => s.view === pv).slice().reverse();
+    const keys = Object.keys(METRIC_INFO).filter(k => list.some(s => s.summary[k]));
+    const pm = $('#pm'); const cur = pm.value;
+    pm.innerHTML = keys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('');
+    if (keys.includes(cur)) pm.value = cur;
+    const k = pm.value;
+    lineChart($('#trend'), list.map(s => ({ x: new Date(s.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), y: s.summary[k]?.mean })), METRIC_INFO[k] || {});
+    $('#trendNote').textContent = list.length < 2 ? 'Film the same angle again after some practice to see a trend.' : 'Shaded band = target range.';
+  };
+  $('#pv').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { pv = b.dataset.v; draw(); } });
+  $('#pm').addEventListener('change', draw);
+  draw();
+  const trendRO = new ResizeObserver(() => { if (!$('#trend')) return trendRO.disconnect(); draw(); });
+  trendRO.observe($('#trend'));
+}
+
+// ---------------- Plan ----------------
+function renderPlan() {
+  const latest = ['dtl', 'fo'].map(v => sessions.find(s => s.view === v)).filter(Boolean);
+  const faults = [];
+  for (const s of latest) for (const f of s.faults) if (!faults.some(x => x.id === f.id)) faults.push(f);
+  const prios = priorities(faults, stats, settings.handed);
+  const notes = courseInsights(stats);
+  const plan = practicePlan(prios, stats, 3);
+  view.innerHTML = `<h1>Your plan</h1>
+  <p class="muted">Built from your latest ${latest.map(s => s.view === 'fo' ? 'face-on' : 'down-the-line').join(' and ') || ''} analysis${notes.length ? ' and your course stats' : ''}.</p>
+  ${!latest.length ? '<div class="card"><p>Analyse a swing first and your priorities appear here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>' : ''}
+  ${notes.length ? `<section class="card"><h3>Where your strokes go</h3><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></section>` : `<section class="card"><h3>Add your Arccos stats</h3><p class="muted">Enter your strokes gained and miss pattern on the Course tab so your plan balances swing work against short game and putting.</p><a class="btn small" href="#course">Add stats</a></section>`}
+  ${prios.length ? `<section class="card"><h3>Priorities</h3>${prios.map((p, i) => `<details ${i === 0 ? 'open' : ''}><summary>${i + 1}. ${esc(FAULTS[p.id]?.name || p.id)}</summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${p.why.length ? `<p><b>Course link:</b> ${esc(p.why.join('; '))}.</p>` : ''}${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
+  ${prios.length ? `<section class="card"><h3>This week: 3 practice sessions</h3>${plan.map(d => `<div class="plan-day"><b>Session ${d.day} · about ${d.blocks.reduce((a, b) => a + b.mins, 0)} min</b><ul>${d.blocks.map(b => `<li>${b.mins} min: ${esc(b.text)}</li>`).join('')}</ul></div>`).join('')}</section>` : ''}
+  <section class="card"><h3>Fault library</h3><p class="muted small">Every fault Swing Lab can detect, with the full fix.</p>${Object.keys(FAULTS).map(id => `<details><summary>${esc(FAULTS[id].name)} <span class="tag">${FAULTS[id].view === 'fo' ? 'Face on' : FAULTS[id].view === 'dtl' ? 'Down the line' : 'Any angle'}</span></summary>${fixHTML(id)}</details>`).join('')}</section>`;
+}
+
+// ---------------- Course (Arccos) ----------------
+function renderCourse() {
+  view.innerHTML = `<h1>On the course</h1>
+  <section class="grid">
+  <div class="card"><h3>Club picker</h3><p class="muted small">Enter the distance from your rangefinder. Uses your Arccos Smart Distances below.</p>
+    <div class="opts"><label class="f">Distance (yd)<input id="cp-d" type="number" inputmode="numeric" placeholder="150"></label>
+    <label class="f">Elevation (yd, + uphill)<input id="cp-e" type="number" inputmode="numeric" value="0"></label>
+    <label class="f">Wind (mph, + into)<input id="cp-w" type="number" inputmode="numeric" value="0"></label>
+    <label class="f">Temperature (°F)<input id="cp-t" type="number" inputmode="numeric" value="70"></label></div>
+    <div id="cp-out" style="margin-top:14px"></div></div>
+  <div class="card"><h3>Where you lose strokes</h3><div id="insights"></div></div>
+  </section>
+  <section class="card"><h3>Your Arccos stats</h3>
+    <p class="muted small">Arccos doesn't offer a public way for other apps to read your data, so copy these from the Arccos app (Analyze → Strokes Gained, Driving and Putting). They save as you type and feed your plan.</p>
+    <div class="opts" id="stats">${STAT_FIELDS.map(f => `<label class="f">${esc(f.label)}<input type="number" inputmode="decimal" step="${f.step}" data-k="${f.id}" value="${Number.isFinite(stats[f.id]) ? stats[f.id] : ''}"></label>`).join('')}</div>
+    <p class="muted small" id="statsSaved">${stats._updated ? 'Last updated ' + fmtDate(stats._updated) : ''}</p></section>
+  <section class="card"><h3>Club distances</h3><p class="muted small">From Arccos Smart Distance (carry and total, in yards). You can also paste lines like <code>7i, 155, 165</code>.</p>
+    <div class="scroll"><table><thead><tr><th>Club</th><th>Carry</th><th>Total</th></tr></thead><tbody id="clubs"></tbody></table></div>
+    <div class="row" style="margin-top:10px"><button class="btn small" id="addClub">Add club</button><button class="btn small" id="paste">Paste list</button></div>
+    <div id="pasteBox" hidden><p></p><textarea id="pasteText" rows="6" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)" placeholder="Driver, 245, 265&#10;7i, 155, 165"></textarea><button class="btn small primary" id="pasteGo">Import</button></div></section>
+  <section class="card"><h3>Your data</h3><p class="muted small">Everything stays on this device. Back it up or move it to another device with a file.</p>
+    <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>`;
+
+  const drawClubs = () => {
+    $('#clubs').innerHTML = clubs.map((c, i) => `<tr><td><input data-i="${i}" data-f="club" value="${esc(c.club)}"></td><td><input data-i="${i}" data-f="carry" type="number" inputmode="numeric" value="${esc(c.carry)}"></td><td><input data-i="${i}" data-f="total" type="number" inputmode="numeric" value="${esc(c.total)}"></td></tr>`).join('');
+  };
+  const pick = () => {
+    const d = +$('#cp-d').value;
+    if (!d) { $('#cp-out').innerHTML = '<p class="muted">Enter a distance.</p>'; return; }
+    if (!clubs.some(c => +c.carry > 0)) { $('#cp-out').innerHTML = '<p class="muted">Add your carry distances below first.</p>'; return; }
+    const r = pickClub(d, clubs.map(c => ({ ...c, carry: +c.carry })), { elevation: +$('#cp-e').value || 0, wind: +$('#cp-w').value || 0, temp: +($('#cp-t').value || 70) });
+    $('#cp-out').innerHTML = `<p class="muted small">Plays like ${r.playsLike} yd</p><div class="club-out">${esc(r.pick.club)}</div><p>Carries ${r.pick.carry} yd${r.alt ? `. Between clubs: a full ${esc(r.alt.club)} (${r.alt.carry}) is also an option if there's trouble long.` : '.'}</p>`;
+  };
+  const drawInsights = () => { const n = courseInsights(stats); $('#insights').innerHTML = n.length ? `<ul>${n.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Enter your strokes gained below to see where your strokes go.</p>'; };
+  drawClubs(); drawInsights(); pick();
+  ['#cp-d', '#cp-e', '#cp-w', '#cp-t'].forEach(s => $(s).addEventListener('input', pick));
+  $('#stats').addEventListener('input', e => {
+    const k = e.target.dataset.k; if (!k) return;
+    const v = parseFloat(e.target.value);
+    if (Number.isFinite(v)) stats[k] = v; else delete stats[k];
+    stats._updated = Date.now(); saveKV('stats', stats); drawInsights();
+    $('#statsSaved').textContent = 'Saved';
+  });
+  $('#clubs').addEventListener('input', e => { const i = +e.target.dataset.i, f = e.target.dataset.f; if (!clubs[i]) return; clubs[i][f] = e.target.value; saveKV('clubs', clubs); pick(); });
+  $('#addClub').addEventListener('click', () => { clubs.push({ club: '', carry: '', total: '' }); drawClubs(); saveKV('clubs', clubs); });
+  $('#paste').addEventListener('click', () => { $('#pasteBox').hidden = !$('#pasteBox').hidden; });
+  $('#pasteGo').addEventListener('click', () => {
+    const lines = $('#pasteText').value.split(/\n/).map(l => l.split(/[,\t;]+/).map(x => x.trim())).filter(p => p[0] && p[1]);
+    for (const [club, carry, total] of lines) {
+      const ex = clubs.find(c => c.club.toLowerCase() === club.toLowerCase());
+      if (ex) Object.assign(ex, { carry, total: total || '' }); else clubs.push({ club, carry, total: total || '' });
+    }
+    saveKV('clubs', clubs); drawClubs(); pick(); toast(`Imported ${lines.length} clubs`); $('#pasteBox').hidden = true;
+  });
+  $('#exp').addEventListener('click', () => {
+    const data = { app: 'swing-lab', version: 1, exported: Date.now(), settings, stats, clubs, sessions };
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    a.download = `swing-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  });
+  $('#imp').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (d.app !== 'swing-lab') throw new Error('Not a Swing Lab backup');
+      if (d.stats) { stats = d.stats; await saveKV('stats', stats); }
+      if (d.clubs) { clubs = d.clubs; await saveKV('clubs', clubs); }
+      for (const s of d.sessions || []) { if (!sessions.some(x => x.id === s.id)) { await store.put('sessions', s); sessions.push(s); } }
+      sessions.sort((a, b) => b.date - a.date);
+      toast('Backup imported'); renderCourse();
+    } catch (err) { toast('Could not import: ' + err.message); }
+  });
+  $('#wipe').addEventListener('click', async () => {
+    const b = $('#wipe');
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again: deletes all sessions, videos and stats'; return; }
+    indexedDB.deleteDatabase('swing-lab'); location.hash = 'analyze'; location.reload();
+  });
+}
+
+boot();
