@@ -172,11 +172,12 @@ const fmtMetric = (k, v) => {
   const d = Math.abs(v) >= 10 ? 0 : Math.abs(v) >= 1 ? 1 : 2;
   return v.toFixed(d) + (info.unit || '');
 };
-const status = (k, v) => {
+const rating = (k, v) => {
   const g = METRIC_INFO[k]?.good; if (!g || !Number.isFinite(v)) return '';
   const span = g[1] - g[0];
-  return v >= g[0] && v <= g[1] ? '<span class="tag ok">Good</span>' : (v >= g[0] - span * 0.5 && v <= g[1] + span * 0.5) ? '<span class="tag warn">Close</span>' : '<span class="tag bad">Work on</span>';
+  return v >= g[0] && v <= g[1] ? 'ok' : (v >= g[0] - span * 0.5 && v <= g[1] + span * 0.5) ? 'warn' : 'bad';
 };
+const status = (k, v) => ({ ok: '<span class="tag ok">Good</span>', warn: '<span class="tag warn">Close</span>', bad: '<span class="tag bad">Work on</span>' })[rating(k, v)] || '';
 
 function fixHTML(id, extra = '') {
   const f = FAULTS[id]; if (!f) return '';
@@ -202,41 +203,50 @@ async function renderSession(id) {
   const S = s.summary;
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
-  view.innerHTML = `
-  <p><a href="#progress">← All sessions</a></p>
-  <h1 id="sname">${esc(s.name)}</h1>
-  <p class="muted">${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'} · ${s.clips.length} video${s.clips.length > 1 ? 's' : ''}
-   <button class="btn small" id="rename">Rename</button></p>
-  <div class="kpis">
+  const kpis = `<div class="kpis">
     ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
     ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing ±${S.downswing_s.std.toFixed(2)}</span></div>` : ''}
     ${S.spine_loss_impact ? `<div class="kpi"><b>${S.spine_loss_impact.mean.toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
     ${S.hip_slide_impact ? `<div class="kpi"><b>${S.hip_slide_impact.mean.toFixed(2)}</b><span>Hip shift to lead side (TL)</span></div>` : ''}
     <div class="kpi"><b>${s.faults.length}</b><span>Things to work on</span></div>
-  </div>
+  </div>`;
+  const counts = { ok: 0, warn: 0, bad: 0 };
+  keyList.forEach(k => { const r = rating(k, S[k].mean); if (r) counts[r]++; });
+  const countText = [counts.bad && `${counts.bad} to work on`, counts.warn && `${counts.warn} close`, counts.ok && `${counts.ok} good`].filter(Boolean).join(' · ') || `${keyList.length} measures`;
+  view.innerHTML = `
+  <header class="sess-head">
+    <p><a href="#progress">← All sessions</a></p>
+    <h1 id="sname">${esc(s.name)}</h1>
+    <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'} · ${s.clips.length} video${s.clips.length > 1 ? 's' : ''}</span>
+     <button class="btn small" id="rename">Rename</button></p>
+  </header>
   ${top ? `<section class="card prio"><span class="tag">Priority #1</span><h2>${esc(FAULTS[top.id]?.name || top.id)}</h2>
-    <div class="sev" title="Severity"><i style="width:${Math.round(top.severity * 100)}%"></i></div>
+    <div class="sev" role="img" aria-label="Severity ${Math.round(top.severity * 100)}%" title="Severity"><i style="width:${Math.round(top.severity * 100)}%"></i></div>
     <p><b>Measured:</b> ${esc(top.evidence)}</p>${top.why.length ? `<p><b>Course link:</b> ${esc(top.why.join('; '))}.</p>` : ''}
     <details><summary>Exactly how to fix it</summary>${fixHTML(top.id)}</details></section>`
     : '<section class="card prio"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
 
   <section class="card">
-    <div class="row" style="justify-content:space-between"><h3>Watch your swing</h3>
-      <select id="swsel" style="width:auto">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}</option>`).join('')}</select></div>
-    <div id="playerWrap"></div>
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0">Watch your swing</h3>
+      <select id="swsel" style="width:auto" aria-label="Choose swing">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}</option>`).join('')}</select></div>
+    <div id="playerWrap" style="margin-top:12px"></div>
   </section>
 
   ${best.length ? `<section class="card"><h3>Key positions</h3><div class="strip" id="strip"></div>
     <h3 style="margin-top:14px">Hand path</h3><p class="muted small"><span style="color:var(--blue)">■</span> backswing <span style="color:var(--rose)">■</span> downswing. A red line outside (toward the ball) the blue one means over the top.</p>
     <div class="strip" id="paths"></div></section>` : ''}
 
-  <section class="card"><h3>Your numbers</h3><p class="muted small">Average of ${s.swingCount} swings ± how much they vary. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
+  ${kpis}
+
+  <details class="card fold" id="numbersFold"><summary><div><h3>Your numbers</h3><span class="muted">${esc(countText)}</span></div></summary>
+    <p class="muted small">Average of ${s.swingCount} swings ± how much they vary. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
     <div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>You</th><th>Varies</th>${prev ? '<th>Change</th>' : ''}<th>Target</th><th></th></tr></thead><tbody>
     ${keyList.map(k => { const info = METRIC_INFO[k]; const v = S[k].mean; const pv = prev?.summary?.[k]?.mean;
       return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">±${fmtMetric(k, S[k].std).replace(/^-/, '')}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
-    </tbody></table></div></section>
+    </tbody></table></div></details>
 
-  <section class="card"><h3>Swing by swing</h3><div class="row" id="chartPick"></div><svg class="chart" id="swChart"></svg></section>
+  <details class="card fold" id="chartFold"><summary><div><h3>Swing by swing</h3><span class="muted">Each swing, one measure at a time</span></div></summary>
+    <div class="row" id="chartPick"></div><svg class="chart" id="swChart"></svg></details>
 
   ${prios.length > 1 ? `<section class="card"><h3>Also work on</h3>${prios.slice(1).map(p => `<details><summary>${esc(FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
@@ -257,6 +267,7 @@ async function renderSession(id) {
   };
   $('#chartPick').innerHTML = `<select id="ckSel" style="width:auto">${chartKeys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('')}</select>`;
   $('#ckSel').addEventListener('change', e => { ck = e.target.value; drawSw(); });
+  $('#chartFold').addEventListener('toggle', e => { if (e.target.open && ck) drawSw(); });
   if (ck) { drawSw(); const chartRO = new ResizeObserver(() => { if (!$('#swChart')) return chartRO.disconnect(); drawSw(); }); chartRO.observe($('#swChart')); }
 
   $('#rename').addEventListener('click', () => {
@@ -291,11 +302,11 @@ async function mountPlayer(s, swIdx) {
   const frames = poseRec ? store.unpackFrames(poseRec.frames) : [];
   const { drawSkeleton, drawPath } = await import('./pose.js');
   wrap.innerHTML = `<div class="player"><video playsinline muted loop></video><canvas></canvas></div>
-    <div class="row" style="margin-top:10px">
-      <div class="seg" id="spd"><button data-r="1">1×</button><button data-r="0.5">½×</button><button data-r="0.25" class="on">¼×</button><button data-r="0.1">⅒×</button></div>
-      <div class="seg" id="jump"><button data-k="address">Address</button><button data-k="top">Top</button><button data-k="impact">Impact</button><button data-k="finish">Finish</button></div>
-      <button class="btn small" id="pp">Pause</button>
-      <label class="check small"><input type="checkbox" id="ov" checked> Overlay</label>
+    <div class="controls">
+      <div class="seg" id="spd" role="group" aria-label="Playback speed"><button data-r="1" aria-pressed="false" aria-label="Full speed">1×</button><button data-r="0.5" aria-pressed="false" aria-label="Half speed">½×</button><button data-r="0.25" class="on" aria-pressed="true" aria-label="Quarter speed">¼×</button><button data-r="0.1" aria-pressed="false" aria-label="One tenth speed">⅒×</button></div>
+      <div class="seg" id="jump" role="group" aria-label="Jump to position"><button data-k="address">Address</button><button data-k="top">Top</button><button data-k="impact">Impact</button><button data-k="finish">Finish</button></div>
+      <div class="row"><button class="btn" id="pp">Pause</button>
+      <label class="check"><input type="checkbox" id="ov" checked> Overlay</label></div>
     </div>`;
   const v = $('video', wrap), c = $('canvas', wrap), g = c.getContext('2d');
   if (wrap._url) URL.revokeObjectURL(wrap._url);
@@ -316,9 +327,9 @@ async function mountPlayer(s, swIdx) {
     'requestVideoFrameCallback' in v && !v.paused ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
   };
   v.addEventListener('loadedmetadata', () => { v.currentTime = t0; fit(); v.play().catch(() => {}); draw(); }, { once: true });
-  $('#spd').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.playbackRate = +b.dataset.r; $('#spd').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); });
+  $('#spd').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.playbackRate = +b.dataset.r; $('#spd').querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); });
   $('#jump').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.pause(); $('#pp').textContent = 'Play'; v.currentTime = (sw[b.dataset.k] + 0.5) / clip.fps; });
-  $('#pp').addEventListener('click', () => { if (v.paused) { v.play(); $('#pp').textContent = 'Pause'; draw(); } else { v.pause(); $('#pp').textContent = 'Play'; } });
+  $('#pp').addEventListener('click', () => { if (v.paused) { v.play().catch(() => {}); $('#pp').textContent = 'Pause'; draw(); } else { v.pause(); $('#pp').textContent = 'Play'; } });
   v.addEventListener('seeked', () => v.paused && draw());
 }
 
@@ -358,7 +369,7 @@ function lineChart(svg, pts, info = {}, kind = 'line') {
     out += `<polyline points="${d}" fill="none" stroke="var(--green2)" stroke-width="2.5"/>`;
     pts.forEach((p, i) => { if (Number.isFinite(p.y)) out += `<circle cx="${X(i)}" cy="${Y(p.y)}" r="4" fill="var(--green2)"/>`; });
     const step = Math.ceil(pts.length / Math.max(1, Math.floor((W - P.l) / 70)));
-    pts.forEach((p, i) => { if (i % step === 0 || i === pts.length - 1) out += `<text x="${X(i)}" y="${H - 6}" text-anchor="middle">${esc(p.x)}</text>`; });
+    pts.forEach((p, i) => { if (i % step === 0 || i === pts.length - 1) out += `<text x="${X(i)}" y="${H - 6}" text-anchor="${pts.length > 1 && i === pts.length - 1 ? 'end' : pts.length > 1 && i === 0 ? 'start' : 'middle'}">${esc(p.x)}</text>`; });
   }
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = out;
