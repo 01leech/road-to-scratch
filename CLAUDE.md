@@ -29,3 +29,6 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - `cv-engineer`: owns measurement accuracy (`js/analysis.js`, `js/pose.js`).
 - `qa-tester`: verifies changes end to end before they ship.
 - `range-analyst`: RangeX / launch-monitor data: reads shot links and exports, ball-flight analysis, practice trends, owns the importers in `js/imports.js`.
+
+## Strategy hole photos
+- `img/holes/*.jpg` are real holes from USDA NAIP aerial imagery (public domain, fetched at build time from imagery.nationalmap.gov), cropped and rotated so the shot plays up the frame. `PHOTO_HOLES` in `js/quiz.js` places ball, pin and targets on them. They ship with the app (listed in `sw.js`); the app never fetches imagery at runtime.

@@ -235,6 +235,33 @@ function blob(cx, cy, rx, ry, seed, k = 0.18, n = 14) { // irregular closed shap
   return d + 'Z';
 }
 
+// ---------- Real holes ----------
+// Aerial photos of real holes (USDA NAIP imagery via USGS, public domain), cropped and rotated so the shot
+// plays up the picture, and stored in img/holes so they work offline. Coordinates are in the same 300x400
+// frame as the drawn holes. A scenario without a matching photo keeps its drawing.
+const PLACES = { fl: 'Ponte Vedra Beach, FL', ca: 'Torrey Pines, La Jolla, CA', ds: 'La Quinta, CA' };
+const PHOTO_HOLES = {
+  'tee-water-narrow': { photo: 'ds-water-right', ball: [100, 385], pin: [145, 72], targets: [[98, 172, 'A'], [78, 196, 'B']] },
+  'tee-wide-open': { photo: 'ca-wide', ball: [150, 385] },
+  'app-pin-left-water': { photo: 'fl-water-left', ball: [160, 375], pin: [133, 88], targets: [[133, 88, 'A'], [148, 96, 'B'], [162, 104, 'C']] },
+  'app-shortside': { photo: 'ca-bunkers', ball: [150, 370], pin: [176, 80], targets: [[176, 80, 'A'], [144, 84, 'B']] },
+  'app-front-back': { photo: 'ca-front-bunker', ball: [150, 350], pin: [157, 118] },
+  'par5-layup': { photo: 'ds-par5', ball: [120, 370], pin: [135, 55], targets: [[135, 55, 'A'], [112, 225, 'B']] },
+  'rec-trees': { photo: 'ca-bunkers', ball: [75, 235], pin: [160, 85], targets: [[118, 140, 'A'], [140, 220, 'B']] },
+  'rec-fairway-bunker': { photo: 'ca-bunkers', ball: [165, 336], pin: [160, 85] },
+  'short-chip-choice': { photo: 'ca-green', ball: [120, 322], pin: [160, 200] },
+  'short-shortsided-bunker': { photo: 'ca-green', ball: [196, 282], pin: [190, 206], targets: [[190, 206, 'A'], [166, 165, 'B']] },
+  'putt-lag': { photo: 'ca-green', ball: [118, 268], pin: [188, 172] },
+  'cond-into-wind': { photo: 'fl-water-left', ball: [160, 375], pin: [148, 92] },
+  'cond-ball-above': { photo: 'ca-front-bunker', ball: [150, 350], pin: [150, 100] },
+  'cond-flyer': { photo: 'ds-par3', ball: [150, 375], pin: [155, 112] },
+  'cond-downhill': { photo: 'ca-front-bunker', ball: [150, 350], pin: [150, 100] },
+  'score-after-double': { photo: 'ca-ob-right', ball: [150, 385] },
+  'score-par3-long': { photo: 'ds-par3', ball: [150, 375], pin: [158, 105], targets: [[158, 105, 'A'], [150, 165, 'B']] },
+  'putt-uphill': { photo: 'ca-green', pin: [150, 200], targets: [[150, 250, 'A'], [150, 135, 'B']] },
+};
+const CLUB_Q_HOLE = { photo: 'ca-front-bunker', ball: [150, 350], pin: [150, 100] };
+
 export function holeSVG(h) {
   if (!h) return '';
   const id = 'h' + (++holeN);
@@ -251,10 +278,12 @@ export function holeSVG(h) {
 <radialGradient id="${id}vig" cx="50%" cy="50%" r="75%"><stop offset="0.65" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.35"/></radialGradient>
 <clipPath id="${id}fw"><path d="${h.fairway || ''}"/></clipPath>
 </defs>
-<rect width="300" height="400" fill="#4F8A3F"/><rect width="300" height="400" fill="#4F8A3F" filter="${u('n')}"/>`;
+<rect width="300" height="400" fill="#4F8A3F"/>` + (h.photo ? `<image href="img/holes/${escTxt(h.photo)}.jpg" width="300" height="400" preserveAspectRatio="xMidYMid slice"/>`
+    : `<rect width="300" height="400" fill="#4F8A3F" filter="${u('n')}"/>`);
+  if (h.photo) h = { ...h, fairway: null, hazards: [], green: null, teeBox: false };
   if (h.fairway) s += `<path d="${h.fairway}" fill="none" stroke="#5E9C4A" stroke-width="16" stroke-linejoin="round"/>` // first cut
     + `<path d="${h.fairway}" fill="${u('st')}" filter="${u('in')}"/>`;
-  if (h.ball && h.ball[1] > 365) { const [x, y] = h.ball; s += `<rect x="${x - 26}" y="${y - 12}" width="52" height="30" rx="6" fill="#8ACB6E" stroke="#6FAF55" stroke-width="2" filter="${u('sh')}"/><circle cx="${x - 16}" cy="${y - 4}" r="2.6" fill="#fff"/><circle cx="${x + 16}" cy="${y - 4}" r="2.6" fill="#fff"/>`; } // tee box
+  if (h.ball && h.ball[1] > 365 && h.teeBox !== false) { const [x, y] = h.ball; s += `<rect x="${x - 26}" y="${y - 12}" width="52" height="30" rx="6" fill="#8ACB6E" stroke="#6FAF55" stroke-width="2" filter="${u('sh')}"/><circle cx="${x - 16}" cy="${y - 4}" r="2.6" fill="#fff"/><circle cx="${x + 16}" cy="${y - 4}" r="2.6" fill="#fff"/>`; } // tee box
   let seed = 7;
   const water = [], bunkers = [], trees = [], ob = [];
   for (const z of h.hazards || []) (z.t === 'trees' ? trees : z.t === 'bunker' ? bunkers : z.t === 'ob' ? ob : water).push(z);
@@ -278,8 +307,10 @@ export function holeSVG(h) {
   for (const [x, y, l] of h.targets || []) s += `<g filter="${u('sh')}"><circle cx="${x}" cy="${y}" r="12" fill="#F5C518" stroke="#0E3B2C" stroke-width="2.5"/></g><text x="${x}" y="${y + 4.5}" text-anchor="middle" fill="#0E3B2C" font-size="13" font-weight="900" font-family="system-ui,sans-serif">${escTxt(l)}</text>`;
   s += `<rect width="300" height="400" fill="${u('vig')}" pointer-events="none"/>`;
   if (h.wind) { const up = h.wind === 'into'; s += `<g transform="translate(262 362)"><circle r="26" fill="#0B1F17" fill-opacity="0.78" stroke="#fff" stroke-opacity="0.5"/><path d="M0 12 L0 -12 M-6 -5 L0 -12 L6 -5" stroke="#F5C518" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="rotate(${up ? 180 : 0})"/><text y="21" text-anchor="middle" fill="#fff" font-size="7.5" font-weight="800" letter-spacing="1" font-family="system-ui,sans-serif">WIND</text></g>`; }
+  if (h.photo) s += `<text x="6" y="394" fill="#fff" fill-opacity="0.85" font-size="8" font-family="system-ui,sans-serif" style="paint-order:stroke" stroke="#000" stroke-opacity="0.5" stroke-width="2">Real hole · ${escTxt(PLACES[h.photo.slice(0, 2)] || '')} · USDA NAIP aerial</text>`;
   return s + '</svg>';
 }
+for (const sc of SCENARIOS) if (PHOTO_HOLES[sc.id]) sc.hole = { ...PHOTO_HOLES[sc.id], wind: sc.hole.wind };
 
 // ---------- Club-selection questions from the player's own distances ----------
 export const SAMPLE_CLUBS = [['Driver', 230], ['3W', 210], ['Hybrid', 190], ['5i', 175], ['6i', 165], ['7i', 155], ['8i', 145], ['9i', 135], ['PW', 120], ['GW', 105], ['SW', 90]]
@@ -317,7 +348,7 @@ export function makeClubQuestion(clubs) {
     id: 'club-' + base, cat: 'clubs', generated: true, sample: !own,
     title: `${base} yd to the pin`,
     situation: `${base} yd to a middle pin, fairway lie. ${cond.text || parts.join(', ')}.${own ? '' : ' (Sample distances: add your Arccos distances on the Course tab to make these yours.)'}`,
-    hole: { fairway: 'M110 390 C110 330 120 260 125 200 L185 200 C190 260 195 330 190 390 Z', green: [150, 70, 44, 28], pin: [150, 70], ball: [150, 330], wind: cond.wind > 0 ? 'into' : cond.wind < 0 ? 'down' : null },
+    hole: { ...CLUB_Q_HOLE, wind: cond.wind > 0 ? 'into' : cond.wind < 0 ? 'down' : null },
     q: 'Which club?',
     options: uniq.map(c => ({ text: `${c.club} (${c.carry} carry)`, ok: c === r.pick,
       why: c === r.pick ? `Plays like about ${r.playsLike} yd. Your ${c.club} carries ${c.carry}, the shortest club that covers it.` : c.carry < r.playsLike ? `Carries ${c.carry}, short of the ${r.playsLike}-yd playing distance.` : `Carries ${c.carry}: more than you need for ${r.playsLike} yd.` })),
