@@ -612,7 +612,7 @@ function renderData() {
       rangeSessions = m.sessions;
       await saveKV('range', rangeSessions);
       const keep = { name: $('#rgName').value, club: $('#rgClub').value };
-      toast(m.added ? `Saved ${m.added} shot${m.added > 1 ? 's' : ''}${m.dupes ? ` (${m.dupes} already saved, skipped)` : ''}` : 'Those shots were already saved');
+      toast([m.added && `Saved ${m.added} new shot${m.added > 1 ? 's' : ''}`, m.updated && `updated the club on ${m.updated}`, m.dupes && `${m.dupes} already saved`].filter(Boolean).join(', ') || 'Nothing new');
       renderData();
       $('#rgName').value = keep.name; $('#rgClub').value = keep.club; // ready for the next shot
       $('#rgText')?.scrollIntoView({ block: 'center' });

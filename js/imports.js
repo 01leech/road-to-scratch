@@ -26,6 +26,8 @@ export function normClub(s) {
   const t = String(s).trim().toLowerCase().replace(/\s+/g, '');
   const m = t.match(/^(\d)(w|wood|h|hybrid|i|iron)$/);
   if (m) return m[1] + ({ w: 'W', wood: 'W', h: 'H', hybrid: 'H', i: 'i', iron: 'i' })[m[2]];
+  const w = t.match(/^(4[4-9]|5\d|6[0-4])(°|deg|degrees?|w|wedge|degreewedge|°wedge)?$/); // wedges by loft: 56, 56°, 56 wedge
+  if (w) return w[1] + '°';
   return ({ driver: 'Driver', dr: 'Driver', pw: 'PW', pitchingwedge: 'PW', gw: 'GW', aw: 'GW', gapwedge: 'GW', sw: 'SW', sandwedge: 'SW', lw: 'LW', lobwedge: 'LW', uw: 'GW' })[t]
     || String(s).trim();
 }
@@ -126,13 +128,17 @@ export function dayKey(ts) { const d = new Date(ts); return `${d.getFullYear()}-
 // others to today), joined onto an existing session with the same day and name, skipping shots already stored.
 export function mergeRange(sessions, shots, { name = '', now = Date.now(), uid = () => Math.random().toString(36).slice(2, 10) } = {}) {
   const out = sessions.map(r => ({ ...r, shots: r.shots.slice() }));
-  const seen = new Set(out.flatMap(r => r.shots.map(s => s.id || shotId(s))));
-  let added = 0, dupes = 0;
+  const seen = new Map(out.flatMap(r => r.shots.map(s => [s.id || shotId(s), s])));
+  let added = 0, dupes = 0, updated = 0;
   const groups = {};
   for (const sh of shots) {
     const s = { ...sh }; s.id ||= shotId(s);
-    if (seen.has(s.id)) { dupes++; continue; }
-    seen.add(s.id);
+    const had = seen.get(s.id);
+    if (had) { // already stored: take a corrected club, otherwise skip
+      if (s.club && s.club !== 'Unknown' && had.club !== s.club) { had.club = s.club; updated++; } else dupes++;
+      continue;
+    }
+    seen.set(s.id, s);
     const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s.date || '');
     const day = m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : dayKey(now);
     delete s.date;
@@ -146,7 +152,7 @@ export function mergeRange(sessions, shots, { name = '', now = Date.now(), uid =
     if (!ses) out.push(ses = { id: uid(), date, name: nm, shots: [] });
     ses.shots.push(...list); added += list.length;
   }
-  return { sessions: out, added, dupes };
+  return { sessions: out, added, dupes, updated };
 }
 
 const CSV_COLS = ['date', 'club', 'carry', 'total', 'side', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'launchDir', 'spin', 'spinAxis', 'attack', 'path', 'face', 'faceToPath', 'dynLoft', 'height', 'id', 'link'];

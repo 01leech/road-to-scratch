@@ -20,4 +20,11 @@ ok(m.added === 0 && m.dupes === 1, 'same shot twice is skipped');
 m = mergeRange(m.sessions, parseShots(page.replace('115.3', '120.1'), '3W').shots, { now, uid, name: 'Range' });
 m = mergeRange(m.sessions, parseShots(page.replace('115.3', '121.0'), '3W').shots, { now, uid, name: 'Range' });
 ok(m.sessions.length === 2 && m.sessions[1].shots.length === 2 && m.sessions[1].date === now, 'shots pasted one by one today join one session');
-process.exit(fail ? 1 : 0);
+const unk = parseShots(page.replace('115.3', '99.9')).shots; // logged before the club was known
+m = mergeRange([], unk, { now, uid });
+m = mergeRange(m.sessions, unk.map(x => ({ ...x, club: 'Driver' })), { now, uid });
+ok(m.updated === 1 && m.added === 0 && m.sessions[0].shots[0].club === 'Driver', 'club given later updates the stored shot');
+import('../js/imports.js').then(({ normClub }) => {
+  ok(['56', '56°', '56 wedge', '56deg'].every(x => normClub(x) === '56°') && normClub('7 iron') === '7i' && normClub('driver') === 'Driver', 'club names');
+  process.exit(fail ? 1 : 0);
+});

@@ -24,8 +24,12 @@ You analyse the golfer's practice data. The golfer uses RangeX at the range (sho
 `js/imports.js` (`parseRangeX`, `parseShots`, `summarizeShots`, `practiceInsights`, `applyPractice`). Keep exported signatures stable (js/app.js uses them), keep everything on device, and test parsers with Node against sample text.
 
 ## Logging shots the golfer sends in chat
-When the golfer sends RangeX links (and says which club each was), run:
-`node tools/rangex.mjs --club <club> [--date YYYY-MM-DD] LINK [LINK ...]` once per club.
+The golfer usually practises **Driver, 7 iron and 56° wedge**, and sends the links first and the clubs at the end.
+1. Links arrive: `node tools/rangex.mjs [--date YYYY-MM-DD] LINK [LINK ...]` in the order they were sent (all of one
+   practice in one batch). Shots without a club are logged as Unknown and listed with numbers.
+2. Clubs arrive ("first 10 driver, next 15 7 iron, rest 56"): `node tools/rangex.mjs --set-club Driver --shots 1-10`,
+   and so on (numbers count within the latest batch; `--list` shows them). If the split isn't clear, ask, showing the
+   numbered list. If a club is given with the links, use `--club` directly.
 It reads each page, adds new shots to the shot log, skips shots already logged, and rewrites the CSV next to it.
 The log lives in the golfer's private repository `01leech/road-to-scratch-data` (`rangex/shots.json`), checked out next to this
 repository; the tool uses it automatically when it is there. After a batch, commit and push that repository.
