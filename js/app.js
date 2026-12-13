@@ -91,6 +91,8 @@ function renderAnalyze() {
       <a class="btn small" href="#session-${esc(last.id)}">Open report</a>` : '<p class="muted">Your analysed sessions will appear here.</p>'}</div>
   </section>`;
   $('#o-view').value = settings.view; $('#o-club').value = settings.club; $('#o-q').value = settings.quality; $('#o-hand').value = settings.handed; $('#o-save').checked = settings.saveVideo;
+  const warmHeavy = () => { if ($('#o-q').value === 'heavy' && 'caches' in window) caches.open('swing-lab-models').then(c => c.match('models/pose_landmarker_heavy.task').then(hit => hit || c.add('models/pose_landmarker_heavy.task'))).catch(() => {}); };
+  $('#o-q').addEventListener('change', warmHeavy); warmHeavy();
   const sync = () => { Object.assign(settings, { view: $('#o-view').value, club: $('#o-club').value, quality: $('#o-q').value, handed: $('#o-hand').value, saveVideo: $('#o-save').checked }); saveKV('settings', settings); };
   view.querySelectorAll('select,#o-save').forEach(el => el.addEventListener('change', sync));
   const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
@@ -104,6 +106,8 @@ async function run(files) {
   const { openVideo, trackVideo, grabFrame } = await import('./pose.js');
   busy = new AbortController();
   const job = $('#job'); job.hidden = false; job.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const setT = t => { const el = $('#jobT'); if (el) el.textContent = t; };
+  const doneUI = () => { const c = $('#cancel'); if (c) c.hidden = true; };
   const status = (t, p) => { if ($('#jobS')) $('#jobS').textContent = t; if (p !== undefined && $('#jobP')) $('#jobP').style.width = (p * 100).toFixed(1) + '%'; };
   const id = uid();
   const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, club: settings.club,
@@ -111,10 +115,11 @@ async function run(files) {
   try {
     store.persist();
     for (let ci = 0; ci < files.length; ci++) {
-      $('#jobT').textContent = files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing';
+      setT(files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing');
       const v = await openVideo(files[ci]);
       const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: busy.signal });
-      console.info('pose frames', tr.frames.filter(Boolean).length, '/', tr.frames.length, 'fps', tr.fps);
+      const nDet = tr.frames.filter(Boolean).length;
+      session.detected = Math.max(session.detected || 0, nDet / (tr.frames.length || 1));
       status('Finding swings and measuring…', 1);
       const res = analyze(tr.frames, tr.fps, { view: settings.view });
       session.view ||= res.view;
@@ -137,8 +142,10 @@ async function run(files) {
     }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
+      if (session.detected !== undefined && session.detected < 0.1) { status('No person was detected in this video. Make sure your whole body is visible, well lit, and not too small in the frame.', 0); setT('No golfer found'); doneUI(); busy = null; return; }
       status('No full swings were found.' + (why.length ? ' Movements that looked like swings were skipped because: ' + why.join('; ') + '.' : '') + ' Check that your whole body is in frame and the camera is still. iPhone slow-motion clips should be exported at full frame rate (share the original, not a 30 fps copy).', 0);
-      $('#jobT').textContent = 'No swings found';
+      setT('No swings found'); doneUI();
+      if (!$('#jobT')) toast('No swings found in that video.');
       busy = null;
       return;
     }
@@ -150,12 +157,14 @@ async function run(files) {
     await store.put('sessions', session);
     sessions.unshift(session);
     busy = null;
-    location.hash = 'session-' + id;
+    if (!location.hash || location.hash === '#analyze') location.hash = 'session-' + id;
+    else toast('Analysis finished: open it from Progress.');
   } catch (e) {
     busy = null;
-    if (e.name === 'AbortError') { status('Cancelled.', 0); $('#jobT').textContent = 'Cancelled'; return; }
+    doneUI();
+    if (e.name === 'AbortError') { status('Cancelled.', 0); setT('Cancelled'); return; }
     console.error(e);
-    $('#jobT').textContent = 'Something went wrong';
+    setT('Something went wrong'); if (!$('#jobT')) toast('Analysis failed: ' + (e.message || e));
     status(e.message || String(e), 0);
   }
 }
@@ -236,7 +245,7 @@ async function renderSession(id) {
   ${kpis}
 
   <details class="card fold" id="numbersFold"><summary><div><h3>Your numbers</h3><span class="muted">${esc(countText)}</span></div></summary>
-    <p class="muted small">Average of ${s.swingCount} swings ± how much they vary. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
+    <p class="muted small">Average of ${s.usableCount ?? s.swingCount} swings ± how much they vary${s.usableCount !== undefined && s.usableCount < s.swingCount ? ` (${s.swingCount - s.usableCount} low-confidence swing${s.swingCount - s.usableCount > 1 ? 's' : ''} left out)` : ''}. TL = torso lengths (hip to shoulder), so numbers don't depend on camera distance.${prev ? ` Change is against your previous ${s.view === 'fo' ? 'face-on' : 'down-the-line'} session (${fmtDate(prev.date)}).` : ''}</p>
     <div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>You</th><th>Varies</th>${prev ? '<th>Change</th>' : ''}<th>Target</th><th></th></tr></thead><tbody>
     ${keyList.map(k => { const info = METRIC_INFO[k]; const v = S[k].mean; const pv = prev?.summary?.[k]?.mean;
       return `<tr><td>${esc(info.label)}</td><td class="num" data-l="You">${fmtMetric(k, v)}</td><td class="num" data-l="Varies">±${fmtMetric(k, S[k].std).replace(/^-/, '')}</td>${prev ? `<td class="num" data-l="Change">${Number.isFinite(pv) ? (v - pv >= 0 ? '+' : '') + fmtMetric(k, v - pv) : '–'}</td>` : ''}<td class="num" data-l="Target">${info.good ? fmtMetric(k, info.good[0]) + ' to ' + fmtMetric(k, info.good[1]) : ''}</td><td>${status(k, v)}</td></tr>`; }).join('')}
@@ -264,7 +273,7 @@ async function renderSession(id) {
   const chartKeys = ['tempo', 'downswing_s', 'backswing_s', 'spine_loss_impact', 'pelvis_to_ball', 'path_offset', 'head_down_impact', 'hip_sway_top', 'hip_slide_impact', 'lead_arm_top'].filter(k => S[k]);
   let ck = chartKeys[0];
   const drawSw = () => {
-    lineChart($('#swChart'), s.swings.map((w, i) => ({ x: `${i + 1}`, y: w.metrics[ck] })), METRIC_INFO[ck], 'bars');
+    lineChart($('#swChart'), s.swings.map((w, i) => ({ x: `${i + 1}${w.lowConfidence ? '?' : ''}`, y: w.metrics[ck] })), METRIC_INFO[ck], 'bars');
   };
   $('#chartPick').innerHTML = `<select id="ckSel" style="width:auto">${chartKeys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('')}</select>`;
   $('#ckSel').addEventListener('change', e => { ck = e.target.value; drawSw(); });
@@ -480,8 +489,9 @@ function renderCourse() {
     }
     saveKV('clubs', clubs); drawClubs(); pick(); toast(`Imported ${lines.length} clubs`); $('#pasteBox').hidden = true;
   });
-  $('#exp').addEventListener('click', () => {
-    const data = { app: 'swing-lab', version: 1, exported: Date.now(), settings, stats, clubs, sessions };
+  $('#exp').addEventListener('click', async () => {
+    const quiz = await store.get('kv', 'quiz').catch(() => null);
+    const data = { app: 'swing-lab', version: 2, exported: Date.now(), settings, stats, clubs, sessions, range: rangeSessions, quiz };
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
     a.download = `swing-lab-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   });
@@ -492,6 +502,8 @@ function renderCourse() {
       if (d.app !== 'swing-lab') throw new Error('Not a Swing Lab backup');
       if (d.stats) { stats = d.stats; await saveKV('stats', stats); }
       if (d.clubs) { clubs = d.clubs; await saveKV('clubs', clubs); }
+      if (Array.isArray(d.range)) { for (const r of d.range) if (!rangeSessions.some(x => x.id === r.id)) rangeSessions.push(r); await saveKV('range', rangeSessions); }
+      if (d.quiz && !(await store.get('kv', 'quiz').catch(() => null))) await saveKV('quiz', d.quiz);
       for (const s of d.sessions || []) { if (!sessions.some(x => x.id === s.id)) { await store.put('sessions', s); sessions.push(s); } }
       sessions.sort((a, b) => b.date - a.date);
       toast('Backup imported'); renderCourse();

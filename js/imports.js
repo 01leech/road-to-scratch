@@ -32,7 +32,12 @@ export function normClub(s) {
 
 export function parseArccos(text) {
   const stats = {}, clubs = [];
-  const lines = String(text).split(/\r?\n/);
+  // join "Label" + next-line "value" pairs, as copied tables often split them
+  const raw = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean), lines = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!/\d/.test(raw[i]) && raw[i + 1] && /^[+-]?\d+(\.\d+)?\s*%?$/.test(raw[i + 1])) { lines.push(raw[i] + ' ' + raw[i + 1]); i++; }
+    else lines.push(raw[i]);
+  }
   for (const [k, re, fn] of ARCCOS_RULES) {
     for (const line of lines) { // line by line so one label doesn't grab the next line's number
       const m = line.match(re);

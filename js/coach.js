@@ -454,7 +454,7 @@ export const STAT_FIELDS = [
   { id: 'avg_score', label: 'Average score', step: 0.1 },
   { id: 'sg_tee', label: 'Strokes gained: driving', step: 0.1, sg: true },
   { id: 'sg_approach', label: 'Strokes gained: approach', step: 0.1, sg: true },
-  { id: 'sg_short', label: 'Strokes gained: chipping', step: 0.1, sg: true },
+  { id: 'sg_short', label: 'Strokes gained: short game', step: 0.1, sg: true },
   { id: 'sg_putting', label: 'Strokes gained: putting', step: 0.1, sg: true },
   { id: 'fairways', label: 'Fairways hit %', step: 1 },
   { id: 'miss_left', label: 'Driver miss left %', step: 1 },
