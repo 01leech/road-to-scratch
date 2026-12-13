@@ -117,3 +117,15 @@ details.fold[open]{padding-bottom:16px}
 .qprin{color:var(--green2)}
 
 textarea{font:inherit;font-size:16px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin:8px 0 10px}
+
+/* swing animations */
+.anim{background:#0B2A20;border:1px solid var(--line);border-radius:14px;margin:10px 0 14px;overflow:hidden}
+.anim svg{display:block;width:100%;height:auto;max-height:46vh}
+.drill-anim{max-width:340px;margin:8px 0}
+.anim-bar{display:flex;gap:10px;align-items:center;padding:8px 10px;border-top:1px solid var(--line)}
+.anim-bar .muted{line-height:1.35}
+.anim-play{flex:none;min-width:92px}
+.beats{display:flex;gap:6px;flex:none}.beats i{width:14px;height:14px;border-radius:50%;background:#ffffff22;display:block}
+.beats i.on{background:var(--flag)}.beats i:last-child.on{background:#F87171}
+.anim .anim-bar .muted{color:#C5D6CC}
+.drill-anim svg{max-height:38vh}

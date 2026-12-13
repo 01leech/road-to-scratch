@@ -3,10 +3,11 @@ import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsi
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
+import * as anim from './anim.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-a';
+export const VERSION = '2026.12.14-b';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -32,6 +33,8 @@ async function boot() {
     sessions = (await store.all('sessions')).sort((a, b) => b.date - a.date);
     rangeSessions = (await store.get('kv', 'range')) || [];
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
+  // start swing animations whenever a screen adds them (they only run while on screen)
+  new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
   window.addEventListener('hashchange', route);
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
@@ -247,12 +250,13 @@ const status = (k, v) => ({ ok: '<span class="tag ok">Good</span>', warn: '<span
 function fixHTML(id, extra = '') {
   const f = FAULTS[id]; if (!f) return '';
   return `<div class="fix">${extra}
+    ${anim.hasFaultAnim(id) ? `<div class="anim" data-anim="fault:${esc(id)}"></div>` : ''}
     <p>${esc(f.what)}</p>
     <h4>What it does to the ball</h4><p>${esc(f.flight)}</p>
     <h4>Why it happens</h4><ul>${f.causes.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
     <h4>Checkpoints</h4><ul>${f.checkpoints.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
     <h4>Feels</h4><ul>${f.feels.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
-    <h4>Drills</h4>${f.drills.map(d => `<div class="drill"><b>${esc(d.name)}</b>${esc(d.how)}<br><em>${esc(d.reps)}</em></div>`).join('')}
+    <h4>Drills</h4>${f.drills.map(d => `<div class="drill"><b>${esc(d.name)}</b>${anim.hasDrillAnim(d.name) ? `<div class="anim drill-anim" data-anim="drill:${esc(d.name)}"></div>` : ''}${esc(d.how)}<br><em>${esc(d.reps)}</em></div>`).join('')}
     <h4>How to progress</h4><p>${esc(f.progression)}</p>
     <h4>You've fixed it when</h4><p>${esc(f.verify)}</p>
     ${f.statNote ? `<h4>In your Arccos stats</h4><p>${esc(f.statNote)}</p>` : ''}
