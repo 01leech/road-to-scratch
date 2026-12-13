@@ -19,6 +19,7 @@ export async function loadModel(quality = 'full', onStatus = () => {}, delegate 
   const make = d => PoseLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath, delegate: d }, runningMode: 'VIDEO', numPoses: 1,
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    outputSegmentationMasks: true, // the golfer's outline, for the cut-out view in the replay
   });
   if (landmarker) { try { landmarker.close(); } catch {} landmarker = null; }
   // Some devices never finish setting up the GPU path: fall back to the CPU instead of waiting forever.
@@ -108,6 +109,8 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
   const g = c.getContext('2d', { willReadFrequently: true });
   const n = Math.floor(v.duration * fps);
   const frames = new Array(n).fill(null);
+  const world = new Array(n).fill(null), masks = new Array(n).fill(null); // full 3D skeleton and outline per frame
+  const MW = Math.min(120, W), MH = Math.round(H * MW / W);
   const W0 = [11, 12, 23, 24];
   const t0 = performance.now();
   diag.step = 'tracking'; diag.frames = n; diag.fps = fps; diag.seekTimeouts = 0;
@@ -136,13 +139,38 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
         W0.forEach((k, j) => { const q = r.worldLandmarks[0][k]; w[j * 3] = q.x; w[j * 3 + 1] = q.y; w[j * 3 + 2] = q.z; });
       }
       frames[i] = { p, w };
+      if (r.worldLandmarks && r.worldLandmarks[0]) { const a = new Float32Array(99); r.worldLandmarks[0].forEach((q, k) => { a[k * 3] = q.x; a[k * 3 + 1] = q.y; a[k * 3 + 2] = q.z; }); world[i] = a; }
+    }
+    if (r.segmentationMasks && r.segmentationMasks[0]) {
+      try { if (frames[i]) masks[i] = maskRLE(r.segmentationMasks[0], MW, MH); } catch {}
+      r.segmentationMasks.forEach(m => { try { m.close(); } catch {} });
     }
     if (i % 5 === 0) {
       const el = (performance.now() - t0) / 1000, left = el / (i + 1) * (n - i - 1);
       onProgress(`Tracking your body: frame ${i + 1} of ${n} · about ${Math.ceil(left)} s left`, (i + 1) / n);
     }
   }
-  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration };
+  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration, world, masks: { w: MW, h: MH, rle: masks } };
+}
+
+// Shrink a segmentation mask to w x h and store it as run lengths of alternating outside/inside pixels.
+function maskRLE(m, w, h) {
+  const src = m.getAsFloat32Array(), sw = m.width, sh = m.height, runs = [];
+  let cur = 0, run = 0;
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(sh - 1, Math.floor((y + 0.5) * sh / h)) * sw;
+    for (let x = 0; x < w; x++) {
+      const v = src[sy + Math.min(sw - 1, Math.floor((x + 0.5) * sw / w))] > 0.5 ? 1 : 0;
+      if (v === cur && run < 65535) run++; else { runs.push(run); if (v !== cur) { cur = v; run = 1; } else { runs.push(0); run = 1; } }
+    }
+  }
+  runs.push(run);
+  return Uint16Array.from(runs);
+}
+export function maskImage(rle, w, h) { // -> ImageData (white inside, transparent outside)
+  const d = new ImageData(w, h); let p = 0, inside = 0;
+  for (const r of rle) { if (inside) for (let k = 0; k < r; k++) { const o = (p + k) * 4; d.data[o] = d.data[o + 1] = d.data[o + 2] = 255; d.data[o + 3] = 255; } p += r; inside ^= 1; }
+  return d;
 }
 
 // Grab a still with the skeleton drawn, as a JPEG data URL.
@@ -159,16 +187,16 @@ export async function grabFrame(v, t, pose, { width = 360, path = null } = {}) {
 
 export const BONES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 31], [28, 32], [0, 11], [0, 12]];
 
-export function drawSkeleton(g, pose, s = 1, color = '#7CFC6A') {
+export function drawSkeleton(g, pose, s = 1, color = '#7CFC6A', lw = 0) {
   const p = pose.p;
-  g.lineWidth = Math.max(2, 3 * s * 2); g.strokeStyle = color; g.fillStyle = color; g.lineCap = 'round';
+  g.lineWidth = lw || Math.max(2, 3 * s * 2); g.strokeStyle = color; g.fillStyle = color; g.lineCap = 'round';
   for (const [a, b] of BONES) {
     if (p[a * 3 + 2] < 0.3 || p[b * 3 + 2] < 0.3) continue;
     g.beginPath(); g.moveTo(p[a * 3] * s, p[a * 3 + 1] * s); g.lineTo(p[b * 3] * s, p[b * 3 + 1] * s); g.stroke();
   }
   for (const k of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) {
     if (p[k * 3 + 2] < 0.3) continue;
-    g.beginPath(); g.arc(p[k * 3] * s, p[k * 3 + 1] * s, Math.max(3, 4 * s * 1.5), 0, 7); g.fill();
+    g.beginPath(); g.arc(p[k * 3] * s, p[k * 3 + 1] * s, lw ? lw * (k ? 0.55 : 1.4) : Math.max(3, 4 * s * 1.5), 0, 7); g.fill();
   }
 }
 

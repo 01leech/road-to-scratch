@@ -10,7 +10,7 @@ import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-e';
+export const VERSION = '2026.12.14-f';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -214,7 +214,15 @@ async function run(files) {
         }
         session.swings.push({ ...sw, shots });
       }
-      await store.put('poses', { fps: tr.fps, frames: store.packFrames(tr.frames) }, key);
+      const rec = { fps: tr.fps, frames: store.packFrames(tr.frames) };
+      if (tr.world && tr.world.some(Boolean)) { // full 3D joints for the rotatable view
+        const wa = new Float32Array(tr.world.length * 99).fill(NaN); tr.world.forEach((w, i) => { if (w) wa.set(w, i * 99); }); rec.world = wa;
+      }
+      if (tr.masks && tr.masks.rle && res.swings.length) { // body outline only inside swings, to keep storage small
+        const keep = tr.masks.rle.map((m, i) => m && res.swings.some(w => i >= w.start && i <= w.end) ? m : null);
+        if (keep.some(Boolean)) rec.masks = { w: tr.masks.w, h: tr.masks.h, rle: keep };
+      }
+      await store.put('poses', rec, key);
       if (settings.saveVideo) await store.put('videos', files[ci], key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
@@ -413,20 +421,15 @@ async function mountPlayer(s, swIdx) {
   }
   const poseRec = await store.get('poses', clip.key).catch(() => null);
   const frames = poseRec ? store.unpackFrames(poseRec.frames) : [];
-  const { drawSkeleton, drawPath } = await import('./pose.js');
+  const { drawSkeleton, drawPath, maskImage } = await import('./pose.js');
+  const { mountReplay } = await import('./replay.js');
   if (!wrap.isConnected) return; // user left the report while the video was loading
-  wrap.innerHTML = `<div class="player"><video playsinline muted loop></video><canvas></canvas></div>
-    <div class="controls">
-      <div class="seg" id="spd" role="group" aria-label="Playback speed"><button data-r="1" aria-pressed="false" aria-label="Full speed">1×</button><button data-r="0.5" aria-pressed="false" aria-label="Half speed">½×</button><button data-r="0.25" class="on" aria-pressed="true" aria-label="Quarter speed">¼×</button><button data-r="0.1" aria-pressed="false" aria-label="One tenth speed">⅒×</button></div>
-      <div class="seg" id="jump" role="group" aria-label="Jump to position"><button data-k="address">Address</button><button data-k="top">Top</button><button data-k="impact">Impact</button><button data-k="finish">Finish</button></div>
-      <div class="row"><button class="btn" id="pp">Pause</button>
-      <label class="check"><input type="checkbox" id="ov" checked> Overlay</label></div>
-    </div>
-    <div class="flight" id="flight"></div>`;
-  const v = $('video', wrap), c = $('canvas', wrap), g = c.getContext('2d');
+  if (wrap._rp) wrap._rp.stop();
+  wrap.innerHTML = `<div id="rpRoot"></div><div class="flight" id="flight"></div>`;
+  const v = document.createElement('video');
   if (wrap._url) URL.revokeObjectURL(wrap._url);
   v.src = wrap._url = URL.createObjectURL(file);
-  const t0 = sw.start / clip.fps, t1 = (sw.end + 1) / clip.fps;
+  const t1 = (sw.end + 1) / clip.fps;
   // shot tracer, from the ball's spot at address in the camera's perspective
   const tImp = ((sw.t?.impact ?? sw.impact) + 0.5) / clip.fps;
   const A = frames[sw.address] || frames.find(Boolean);
@@ -442,7 +445,7 @@ async function mountPlayer(s, swIdx) {
     flightPts = tracer.project(tracer.trajectory(sw.tracer, s.club), cam);
   };
   const flightUI = () => {
-    const p = sw.tracer, seg = (name, list, cur) => `<div class="seg" role="group" aria-label="${name}" data-f="${name}">${list.map(([l, v]) => `<button data-v="${v}" class="${p && p[name] === v ? 'on' : ''}" aria-pressed="${p && p[name] === v}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`;
+    const p = sw.tracer, seg = (name, list) => `<div class="seg" role="group" aria-label="${name}" data-f="${name}">${list.map(([l, v]) => `<button data-v="${v}" class="${p && p[name] === v ? 'on' : ''}" aria-pressed="${p && p[name] === v}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`;
     const d = p && tracer.describe(p);
     $('#flight').innerHTML = `<h4>Shot tracer</h4><p class="muted small">${p ? 'Drawn from the ball flight you picked, in this camera\'s perspective.' : 'Pick what the ball did and the tracer is drawn from your ball on the video.'}</p>
       <div class="flightrow"><span>Start</span>${seg('start', tracer.START)}</div>
@@ -457,26 +460,14 @@ async function mountPlayer(s, swIdx) {
     }));
   };
   setFlight(); flightUI();
-  v.playbackRate = 0.25;
-  const fit = () => { c.width = v.clientWidth; c.height = v.clientHeight; c.style.left = v.offsetLeft + 'px'; c.style.top = v.offsetTop + 'px'; };
-  const draw = () => {
-    if (!v.isConnected) return;
-    if (c.width !== v.clientWidth) fit();
-    g.clearRect(0, 0, c.width, c.height);
-    if (v.currentTime >= t1 || v.currentTime < t0 - 0.05) v.currentTime = t0;
-    if ($('#ov').checked) {
-      const sc = c.width / clip.w, i = Math.round(v.currentTime * clip.fps - 0.5);
-      drawPath(g, sw.handPath, sc, i - sw.address);
-      if (frames[i]) drawSkeleton(g, frames[i], sc);
-    }
-    if (flightPts.length && v.currentTime >= tImp) { const k = (v.currentTime - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), c.width / clip.w); }
-    'requestVideoFrameCallback' in v && !v.paused ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
-  };
-  v.addEventListener('loadedmetadata', () => { v.currentTime = t0; fit(); v.play().catch(() => {}); draw(); }, { once: true });
-  $('#spd').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.playbackRate = +b.dataset.r; $('#spd').querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); });
-  $('#jump').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; v.pause(); $('#pp').textContent = 'Play'; v.currentTime = (sw[b.dataset.k] + 0.5) / clip.fps; });
-  $('#pp').addEventListener('click', () => { if (v.paused) { v.play().catch(() => {}); $('#pp').textContent = 'Pause'; draw(); } else { v.pause(); $('#pp').textContent = 'Play'; } });
-  v.addEventListener('seeked', () => v.paused && draw());
+  let world = null;
+  if (poseRec?.world) { world = []; const W = poseRec.world; for (let i = 0; i < W.length / 99; i++) world.push(Number.isNaN(W[i * 99]) ? null : W.subarray(i * 99, i * 99 + 99)); }
+  wrap._rp = mountReplay($('#rpRoot'), {
+    v, frames, world, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
+    faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage,
+    ball: sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : null,
+    onFrame: (g, t, sc) => { if (flightPts.length && t >= tImp) { const k = (t - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), sc); } },
+  });
 }
 
 function downloadCSV(s) {
