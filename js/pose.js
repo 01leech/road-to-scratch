@@ -3,29 +3,49 @@ import { FilesetResolver, PoseLandmarker } from '../lib/vision_bundle.mjs';
 
 let landmarker = null, loadedModel = null;
 
+const withTimeout = (promise, ms, msg) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+
 export async function loadModel(quality = 'full', onStatus = () => {}) {
   if (landmarker && loadedModel === quality) return landmarker;
-  onStatus('Loading pose model…');
+  onStatus(quality === 'heavy' ? 'Loading the high-accuracy pose model (30 MB the first time)…' : 'Loading the pose model (9 MB the first time)…');
   const fileset = await FilesetResolver.forVisionTasks(new URL('../lib/wasm', import.meta.url).href);
   const modelAssetPath = new URL(`../models/pose_landmarker_${quality}.task`, import.meta.url).href;
   const make = delegate => PoseLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath, delegate }, runningMode: 'VIDEO', numPoses: 1,
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
-  try { landmarker = await make('GPU'); } catch { landmarker = await make('CPU'); }
+  // Some phones never finish setting up the GPU path: fall back to the CPU instead of waiting forever.
+  try { landmarker = await withTimeout(make('GPU'), 45000, 'GPU setup timed out'); }
+  catch { onStatus('Starting the pose model…'); landmarker = await withTimeout(make('CPU'), 90000, 'The pose model did not start. Check your connection and try again.'); }
   loadedModel = quality;
   return landmarker;
 }
 
+// iPhone Safari only decodes video that is in the page, so the element is attached (invisibly) while it is used.
 export function openVideo(file) {
   return new Promise((resolve, reject) => {
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+    v.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none;z-index:-1';
+    document.body.appendChild(v);
+    let done = false;
+    const fail = msg => { if (done) return; done = true; v.remove(); reject(new Error(msg)); };
+    const ok = async () => {
+      if (done || !v.videoWidth || !Number.isFinite(v.duration)) return;
+      done = true;
+      try { await seek(v, Math.min(0.05, v.duration / 2)); } catch {}
+      resolve(v);
+    };
+    v.onloadedmetadata = ok; v.onloadeddata = ok; v.oncanplay = ok;
+    v.onerror = () => fail('This video format could not be opened in this browser. Try an MP4 (H.264) file.');
+    setTimeout(() => fail("The video didn't open within 30 seconds. Try a shorter clip, or open the app in Safari or Chrome rather than inside another app."), 30000);
     v.src = URL.createObjectURL(file);
-    v.onloadeddata = () => resolve(v);
-    v.onerror = () => reject(new Error('This video format could not be opened in this browser. Try an MP4 (H.264) file.'));
+    v.load();
   });
 }
+
+export function closeVideo(v) { try { URL.revokeObjectURL(v.src); v.remove(); } catch {} }
 
 // Estimate the frame rate by playing a short stretch and watching presented frames.
 export async function estimateFps(v) {
@@ -49,15 +69,20 @@ export async function estimateFps(v) {
   return Math.round(fps) || 30;
 }
 
+// Seek and wait for the frame. A seek that never reports back (it happens on some phones) gives up after 4 s
+// rather than stalling the whole analysis.
 const seek = (v, t) => new Promise(res => {
-  const done = () => { v.removeEventListener('seeked', done); res(); };
+  let timer;
+  const done = () => { clearTimeout(timer); v.removeEventListener('seeked', done); res(); };
   v.addEventListener('seeked', done);
+  timer = setTimeout(done, 4000);
   v.currentTime = t;
 });
 
 // Run pose on every frame (capped at maxFps). Returns { frames, fps, width, height, duration }.
 export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress = () => {}, signal } = {}) {
   const lm = await loadModel(quality, onProgress);
+  onProgress('Checking the frame rate…');
   const srcFps = await estimateFps(v);
   const fps = Math.min(srcFps, quality === 'heavy' ? Math.max(maxFps, 120) : maxFps);
   const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));

@@ -1,5 +1,5 @@
 // Offline support: cache the app shell and the pose model after the first visit.
-const CACHE = 'swing-lab-v4', MODELS = 'swing-lab-models';
+const CACHE = 'swing-lab-v5', MODELS = 'swing-lab-models';
 const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/analysis.js', 'js/coach.js', 'js/pose.js', 'js/store.js', 'js/quiz.js', 'js/imports.js',
   'lib/vision_bundle.mjs', 'lib/wasm/vision_wasm_internal.js', 'lib/wasm/vision_wasm_internal.wasm',
   'models/pose_landmarker_full.task', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png'];

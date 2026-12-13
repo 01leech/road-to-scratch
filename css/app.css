@@ -40,6 +40,7 @@ input,select{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);b
 .opts{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
 .check{display:flex;gap:10px;align-items:center;font-size:15px}.check input{width:22px;height:22px;min-height:0}
 .progress{height:10px;background:var(--line);border-radius:6px;overflow:hidden;margin:10px 0}.progress i{display:block;height:100%;background:var(--green2);width:0;transition:width .3s}
+.progress.wait i{width:35%!important;animation:wait 1.2s ease-in-out infinite alternate}@keyframes wait{from{margin-left:0}to{margin-left:65%}}@media (prefers-reduced-motion:reduce){.progress.wait i{animation:none;width:100%!important;opacity:.4}}
 .kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));margin:0 0 16px}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
 .kpi b{display:block;font-size:28px;line-height:1.1}.kpi span{font-size:13px;color:var(--muted)}

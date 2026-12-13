@@ -18,6 +18,8 @@ let sessions = [];
 let rangeSessions = [];
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
+// What the progress card shows, kept here so it comes back if you leave the Analyze screen and return.
+const job = { title: '', text: '', p: 0, wait: false, last: 0 };
 
 async function boot() {
   try {
@@ -98,18 +100,47 @@ function renderAnalyze() {
   view.querySelectorAll('select,#o-save').forEach(el => el.addEventListener('change', sync));
   const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
   $('#cam').addEventListener('change', go); $('#pick').addEventListener('change', go);
-  $('#cancel').addEventListener('click', () => busy && busy.abort());
-  if (busy) toast('An analysis is already running.');
+  $('#cancel').addEventListener('click', cancelRun);
+  if (busy) paintJob();
+}
+
+function paintJob() {
+  const card = $('#job'); if (!card) return;
+  card.hidden = false;
+  $('#jobT').textContent = job.title; $('#jobS').textContent = job.text;
+  const bar = $('#jobP'); bar.style.width = (job.p * 100).toFixed(1) + '%';
+  card.querySelector('.progress').classList.toggle('wait', job.wait);
+  $('#cancel').hidden = !busy;
+}
+
+// Cancel always frees the app, even if a step is stuck and never answers.
+function cancelRun() {
+  if (!busy) return;
+  busy.abort(); busy = null; clearInterval(job.watch);
+  Object.assign(job, { title: 'Cancelled', text: 'You can choose another video now.', p: 0, wait: false });
+  paintJob();
 }
 
 async function run(files) {
-  if (busy) return toast('Please wait for the current analysis.');
-  const { openVideo, trackVideo, grabFrame } = await import('./pose.js');
-  busy = new AbortController();
-  const job = $('#job'); job.hidden = false; job.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  const setT = t => { const el = $('#jobT'); if (el) el.textContent = t; };
-  const doneUI = () => { const c = $('#cancel'); if (c) c.hidden = true; };
-  const status = (t, p) => { if ($('#jobS')) $('#jobS').textContent = t; if (p !== undefined && $('#jobP')) $('#jobP').style.width = (p * 100).toFixed(1) + '%'; };
+  if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return toast('An analysis is still running. Cancel it to start a new one.'); }
+  const me = busy = new AbortController();
+  const live = () => busy === me; // false once cancelled
+  Object.assign(job, { title: files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing', text: 'Opening the video…', p: 0, wait: true, last: Date.now() });
+  paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const setT = t => { if (!live()) return; job.title = t; paintJob(); };
+  const doneUI = () => { clearInterval(job.watch); const c = $('#cancel'); if (c) c.hidden = true; };
+  const status = (t, p) => {
+    if (!live()) return;
+    job.text = t; job.last = Date.now();
+    if (p !== undefined) { job.p = p; job.wait = false; } else job.wait = true;
+    paintJob();
+  };
+  clearInterval(job.watch);
+  job.watch = setInterval(() => { // if nothing has moved for a minute, say so
+    if (!live()) return clearInterval(job.watch);
+    if (Date.now() - job.last > 60000 && !/still working/.test(job.text)) { job.text += ' (still working: if nothing changes, press Cancel and try a shorter clip)'; paintJob(); }
+  }, 5000);
+  const { openVideo, closeVideo, trackVideo, grabFrame } = await import('./pose.js');
   const id = uid();
   const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`, club: settings.club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
@@ -117,8 +148,11 @@ async function run(files) {
     store.persist();
     for (let ci = 0; ci < files.length; ci++) {
       setT(files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing');
+      status('Opening the video…');
       const v = await openVideo(files[ci]);
-      const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: busy.signal });
+      if (!live()) { closeVideo(v); return; }
+      const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: me.signal });
+      if (!live()) { closeVideo(v); return; }
       const nDet = tr.frames.filter(Boolean).length;
       session.detected = Math.max(session.detected || 0, nDet / (tr.frames.length || 1));
       status('Finding swings and measuring…', 1);
@@ -132,14 +166,15 @@ async function run(files) {
         sw.clip = ci;
         const shots = {};
         if (session.swings.length < 24) {
-          for (const k of ['address', 'top', 'impact', 'finish']) shots[k] = await grabFrame(v, (sw[k] + 0.5) / tr.fps, tr.frames[sw[k]], { width: 300 });
+          status('Saving key positions…');
+        for (const k of ['address', 'top', 'impact', 'finish']) shots[k] = await grabFrame(v, (sw[k] + 0.5) / tr.fps, tr.frames[sw[k]], { width: 300 });
           shots.path = await grabFrame(v, (sw.address + 0.5) / tr.fps, null, { width: 360, path: sw.handPath });
         }
         session.swings.push({ ...sw, shots });
       }
       await store.put('poses', { fps: tr.fps, frames: store.packFrames(tr.frames) }, key);
       if (settings.saveVideo) await store.put('videos', files[ci], key).catch(() => toast('Not enough space to keep the video.'));
-      URL.revokeObjectURL(v.src);
+      closeVideo(v);
     }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
@@ -157,16 +192,16 @@ async function run(files) {
     Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length, usableCount: usable.length });
     await store.put('sessions', session);
     sessions.unshift(session);
-    busy = null;
+    busy = null; doneUI();
     if (!location.hash || location.hash === '#analyze') location.hash = 'session-' + id;
     else toast('Analysis finished: open it from Progress.');
   } catch (e) {
+    if (!live()) return; // cancelled: the card already says so
+    console.error(e);
+    if (e.name === 'AbortError') { status('Cancelled.', 0); setT('Cancelled'); }
+    else { setT('Something went wrong'); status(e.message || String(e), 0); if (!$('#jobT')) toast('Analysis failed: ' + (e.message || e)); }
     busy = null;
     doneUI();
-    if (e.name === 'AbortError') { status('Cancelled.', 0); setT('Cancelled'); return; }
-    console.error(e);
-    setT('Something went wrong'); if (!$('#jobT')) toast('Analysis failed: ' + (e.message || e));
-    status(e.message || String(e), 0);
   }
 }
 
