@@ -51,6 +51,42 @@ export function parseArccos(text) {
   return { stats, clubs };
 }
 
+
+// ---------------- RangeX shot pages ----------------
+// Text copied from a RangeX shot page: "LABEL" / value (e.g. 6.1R) / unit lines, sections Ball, Club, Flight.
+const RX = { 'BALL SPEED': 'ballSpeed', 'LAUNCH ANG.': 'launch', 'LAUNCH DIR.': 'launchDir', 'SPIN RATE': 'spin', 'SPIN AXIS': 'spinAxis',
+  'SMASH FAC.': 'smash', 'CLUB SPEED': 'clubSpeed', 'ATTACK ANG.': 'attack', 'CLUB PATH': 'path', 'FACE ANG.': 'face', 'FACE TO PATH': 'faceToPath',
+  'DYN. LOFT': 'dynLoft', 'SPIN LOFT': 'spinLoft', 'TOTAL': 'total', 'CARRY': 'carry', 'RUN': 'run', 'SIDE TOTAL': 'sideTotal', 'SIDE': 'side',
+  'HEIGHT': 'height', 'LAND. ANG.': 'landAngle' };
+const LENGTH = new Set(['total', 'carry', 'run', 'sideTotal', 'side', 'height']);
+const SIGNED = new Set(['launchDir', 'spinAxis', 'path', 'face', 'faceToPath', 'sideTotal', 'side']);
+const M_TO_YD = 1.09361;
+
+export function isRangeXText(text) { return /BALL SPEED/i.test(text) && /CARRY/i.test(text) && /CLUB PATH|SMASH FAC/i.test(text); }
+
+export function parseRangeX(text, club = '') {
+  const lines = String(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const shots = []; let cur = null, units = {};
+  const flush = () => { if (cur && (Number.isFinite(cur.carry) || Number.isFinite(cur.total))) shots.push(cur); };
+  for (let k = 0; k < lines.length; k++) {
+    const L = lines[k].toUpperCase();
+    if (L === 'BALL' || (L === 'BALL SPEED' && cur && 'ballSpeed' in cur)) { flush(); cur = { club: club || 'Unknown' }; if (L === 'BALL') continue; }
+    const key = RX[L];
+    if (!key) continue;
+    cur ||= { club: club || 'Unknown' };
+    const raw = lines[k + 1] || '', unit = (lines[k + 2] || '').toLowerCase();
+    if (/^-+$/.test(raw)) continue;
+    let v = num(raw);
+    if (!Number.isFinite(v)) continue;
+    if (SIGNED.has(key) && /L$/i.test(raw)) v = -Math.abs(v);
+    if (LENGTH.has(key) && unit === 'm') { v = v * M_TO_YD; units.length = 'm'; }
+    if (/km\/h/.test(unit) && /speed/i.test(key)) { v = v / 1.609; units.speed = 'km/h'; }
+    cur[key] = +v.toFixed(key === 'smash' ? 2 : 1);
+  }
+  flush();
+  return { shots, units };
+}
+
 // ---------------- Shot tables ----------------
 const COLS = [
   ['club', /^(club|club type|club name|clubs?)$/i],
@@ -82,7 +118,11 @@ function splitRow(line, delim) {
 // "12 L" -> -12, "8R" -> 8 (right positive)
 const sideVal = s => { const v = num(s); if (!Number.isFinite(v)) return NaN; return /l\b|left/i.test(String(s)) && v > 0 ? -v : v; };
 
-export function parseShots(text) {
+export function parseShots(text, club = '') {
+  if (isRangeXText(text)) {
+    const r = parseRangeX(text, club);
+    return { shots: r.shots, mapped: Object.fromEntries(Object.keys(r.shots[0] || {}).map(k => [k, 1])), source: 'rangex', units: r.units, error: r.shots.length ? null : 'Recognised a RangeX shot page but found no carry/total.' };
+  }
   const lines = String(text).split(/\r?\n/).filter(l => l.trim());
   if (lines.length < 2) return { shots: [], mapped: {}, error: 'Paste a table with a header row and at least one shot.' };
   const sample = lines.slice(0, 5).join('\n');

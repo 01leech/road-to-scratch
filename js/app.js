@@ -2,6 +2,7 @@ import { analyze, summarize, diagnose } from './analysis.js';
 import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
+import * as imp from './imports.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -546,14 +547,14 @@ function renderData() {
 
   <section class="card"><h2>2. Practice numbers (RangeX, launch monitors)</h2>
     <details><summary>What to paste</summary>
-      <p class="muted small">From RangeX, or any launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
+      <p class="muted small"><b>RangeX:</b> open a shot's share link, select all the text on the page, copy, and paste it here (you can paste several shots one after another). Enter the club first: the shot page doesn't say which club it was.</p><p class="muted small">From any other launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
       <ul>
         <li><b>Needed:</b> Club and Carry (or Total).</li>
         <li><b>Very useful:</b> Offline/side (dispersion), Club path and Face angle (confirms or rules out an over-the-top move), Ball speed and Club speed (strike quality via smash factor), Attack angle.</li>
         <li>Left/right can be signed numbers or values like <code>12 L</code> / <code>8 R</code>.</li>
       </ul>
     </details>
-    <div class="opts"><label class="f">Session name<input id="rgName" placeholder="Range, Tuesday"></label><label class="f">Or load a CSV file<input id="rgFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label></div>
+    <div class="opts"><label class="f">Session name<input id="rgName" placeholder="Range, Tuesday"></label><label class="f">Club (if the data doesn't say)<input id="rgClub" placeholder="7i"></label><label class="f">Or load a CSV file<input id="rgFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label></div>
     <textarea id="rgText" rows="7" placeholder="Club, Carry, Total, Offline, Ball Speed, Club Speed, Club Path, Face Angle&#10;7i, 152, 160, 5 R, 112, 84, -3.1, -0.5&#10;7i, 148, 155, 12 R, 110, 84, -4.0, 1.0"></textarea>
     <div class="row"><button class="btn primary" id="rgRead">Read practice data</button></div>
     <div id="rgOut"></div>
@@ -600,11 +601,12 @@ function renderData() {
 
   $('#rgFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; $('#rgText').value = await f.text(); if (!$('#rgName').value) $('#rgName').value = f.name.replace(/\.\w+$/, ''); $('#rgRead').click(); });
   $('#rgRead').addEventListener('click', () => {
-    const r = parseShots($('#rgText').value);
+    const { normClub } = imp;
+    const r = parseShots($('#rgText').value, $('#rgClub').value.trim() ? normClub($('#rgClub').value) : '');
     if (r.error) { $('#rgOut').innerHTML = `<p class="qfb bad">${esc(r.error)}</p>`; return; }
     pendingShots = r.shots;
     const cols = Object.keys(r.mapped).join(', ');
-    $('#rgOut').innerHTML = `<h3>Found ${r.shots.length} shots</h3><p class="muted small">Columns recognised: ${esc(cols)}</p>${shotTable(summarizeShots(r.shots))}<p></p><button class="btn primary" id="rgSave">Save practice session</button>`;
+    $('#rgOut').innerHTML = `<h3>Found ${r.shots.length} shots</h3><p class="muted small">${r.source === 'rangex' ? `Read as RangeX shot page${r.units && r.units.length === 'm' ? ' (metres converted to yards)' : ''}.${r.shots.some(s => s.club === 'Unknown') ? ' Enter the club above and press Read again so it counts toward that club.' : ''}` : `Columns recognised: ${esc(cols)}`}</p>${shotTable(summarizeShots(r.shots))}<p></p><button class="btn primary" id="rgSave">Save practice session</button>`;
     $('#rgSave').addEventListener('click', async () => {
       rangeSessions.push({ id: uid(), date: Date.now(), name: $('#rgName').value.trim().slice(0, 60) || 'Practice ' + new Date().toLocaleDateString(), shots: pendingShots });
       await saveKV('range', rangeSessions);

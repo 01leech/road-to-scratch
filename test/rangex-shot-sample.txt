@@ -1,0 +1,83 @@
+Ball
+BALL SPEED
+115.3
+mi/h
+LAUNCH ANG.
+17.1
+deg
+LAUNCH DIR.
+4.0L
+deg
+SPIN RATE
+2606
+rpm
+SPIN AXIS
+1.3R
+deg
+BACK SPIN
+2582
+rpm
+SIDE SPIN
+61R
+rpm
+Club
+SMASH FAC.
+1.27
+CLUB SPEED
+90.8
+mi/h
+ATTACK ANG.
+6.8
+deg
+CLUB PATH
+6.1R
+deg
+FACE ANG.
+5.8L
+deg
+FACE TO PATH
+11.9L
+deg
+DYN. LOFT
+18.9
+deg
+SPIN LOFT
+12.1
+deg
+CLUB ACC.
+1.85
+m/s²
+LOW POINT
+--
+cm
+LIE ANGLE
+--
+deg
+Flight
+TOTAL
+181.2
+m
+CARRY
+165.0
+m
+RUN
+16.2
+m
+SIDE TOTAL
+12.5L
+m
+SIDE
+11.5L
+m
+HEIGHT
+20.6
+m
+LAND. SPEED
+74.2
+mi/h
+LAND. ANG.
+33.2
+deg
+HANG TIME
+5.2
+Sec

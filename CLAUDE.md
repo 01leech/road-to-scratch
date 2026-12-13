@@ -27,3 +27,4 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - `ux-designer`: owns look and usability (`css/`, markup in `js/app.js`, `index.html`), checks screens on a phone-sized viewport.
 - `cv-engineer`: owns measurement accuracy (`js/analysis.js`, `js/pose.js`).
 - `qa-tester`: verifies changes end to end before they ship.
+- `range-analyst`: RangeX / launch-monitor data: reads shot links and exports, ball-flight analysis, practice trends, owns the importers in `js/imports.js`.
