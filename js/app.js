@@ -6,14 +6,13 @@ import * as imp from './imports.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
 import * as shot from './shot.js';
-import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 import { practiceReport, TARGETS } from './practice.js';
 import { gameVerdict } from './verdict.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-m';
+export const VERSION = '2026.12.14-n';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -205,8 +204,15 @@ async function run(files) {
         const hits = aud ? shot.transients(aud.x, aud.rate) : null;
         const balls = [];
         for (const sw of res.swings) balls.push(await shot.ballCheck(v, tr.frames, sw, tr.fps, seek).catch(() => ({ found: false, gone: null })));
-        const cls = shot.classify(res.swings, tr.fps, hits, balls);
-        res.swings.forEach((sw, i) => { const b = balls[i]; sw.shot = { ...cls[i], sound: !!aud, ball: b.found ? { x: Math.round(b.x), y: Math.round(b.y), r: +b.r.toFixed(1) } : null }; });
+        const at = i => tr.frames[i] || tr.frames.slice(Math.max(0, i - 6), i + 7).find(Boolean);
+        const info = res.swings.map(sw => {
+          const f = at(sw.address), P = k => [f.p[k * 3], f.p[k * 3 + 1]];
+          const L = f ? Math.hypot((P(11)[0] + P(12)[0] - P(23)[0] - P(24)[0]) / 2, (P(11)[1] + P(12)[1] - P(23)[1] - P(24)[1]) / 2) : 0;
+          return { t: (sw.t.impact + 0.5) / tr.fps, speed: sw.quality?.speed, feet: f ? [(P(27)[0] + P(28)[0]) / 2, (P(27)[1] + P(28)[1]) / 2] : null, L };
+        });
+        const cls = shot.routine(shot.classify(res.swings, tr.fps, hits, balls), info);
+        const near = t => { const h = (hits || []).map(h => ({ dt: +(h.t - t).toFixed(3), ratio: Math.round(h.ratio), lvl: h.level })).sort((p, q) => Math.abs(p.dt) - Math.abs(q.dt))[0]; return h ? { dt: h.dt, ratio: h.ratio, rel: +(h.lvl / Math.max(...hits.map(x => x.level))).toFixed(2) } : null; };
+        res.swings.forEach((sw, i) => { const b = balls[i]; sw.shot = { ...cls[i], ev: { t: +info[i].t.toFixed(2), speed: info[i].speed, click: near(info[i].t), clicks: hits ? hits.length : null, ballGone: b.found ? b.gone : null }, sound: !!aud, ball: b.found ? { x: Math.round(b.x), y: Math.round(b.y), r: +b.r.toFixed(1) } : null }; });
       }
       for (const sw of res.swings) {
         sw.clip = ci;
@@ -310,7 +316,7 @@ async function renderSession(id) {
   const top = prios[0];
   const S = s.summary;
   const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
-  const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : 'no impact sound and the ball stayed put'))].join('; ');
+  const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : w.shot?.by === 'slower' ? 'slower than the swing next to it' : w.shot?.by === 'stepped' ? 'taken away from where you hit the ball' : 'no impact sound and the ball stayed put'))].join('; ');
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
   const kpis = `<div class="kpis">
@@ -402,9 +408,13 @@ async function renderSession(id) {
     location.hash = 'progress';
   });
   const shotLine = i => {
-    const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
+    const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
     $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
-      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button>`;
+      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button> <button class="btn small ghost" id="shotCopy">Copy shot details for Claude</button>`;
+    $('#shotCopy').addEventListener('click', async () => {
+      const t = JSON.stringify({ app: VERSION, fps: s.clips.map(c => c.fps), swings: s.swings.map((x, k) => ({ n: k + 1, clip: x.clip, practice: shot.isPractice(x), set: x.practice, ...(x.shot || {}) })) });
+      try { await navigator.clipboard.writeText(t); toast('Copied. Paste it into your chat with Claude.'); } catch { prompt('Copy this:', t); }
+    });
     $('#shotFlip').addEventListener('click', async () => {
       w.practice = !pr; rescore(s); await store.put('sessions', s);
       const y = scrollY; await renderSession(s.id); scrollTo(0, y); $('#swsel').value = i; $('#swsel').dispatchEvent(new Event('change'));
@@ -432,47 +442,14 @@ async function mountPlayer(s, swIdx) {
   const { mountReplay } = await import('./replay.js');
   if (!wrap.isConnected) return; // user left the report while the video was loading
   if (wrap._rp) wrap._rp.stop();
-  wrap.innerHTML = `<div id="rpRoot"></div><div class="flight" id="flight"></div>`;
+  wrap.innerHTML = `<div id="rpRoot"></div>`;
   const v = document.createElement('video');
   if (wrap._url) URL.revokeObjectURL(wrap._url);
   v.src = wrap._url = URL.createObjectURL(file);
-  const t1 = (sw.end + 1) / clip.fps;
-  // shot tracer, from the ball's spot at address in the camera's perspective
-  const tImp = ((sw.t?.impact ?? sw.impact) + 0.5) / clip.fps;
-  const A = frames[sw.address] || frames.find(Boolean);
-  let flightPts = [];
-  const setFlight = () => {
-    flightPts = [];
-    if (!sw.tracer || !A) return;
-    const P = k => [A.p[k * 3], A.p[k * 3 + 1]], mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const sh = mid(P(11), P(12)), hp = mid(P(23), P(24)), hd = mid(P(15), P(16));
-    const L = Math.hypot(sh[0] - hp[0], sh[1] - hp[1]);
-    const ball = sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : [hd[0], Math.max(P(27)[1], P(28)[1])];
-    const cam = tracer.camera({ ball, L, hipY: hp[1], H: clip.h, view: s.view === 'fo' ? 'fo' : 'dtl', handed: s.handed });
-    flightPts = tracer.project(tracer.trajectory(sw.tracer, s.club), cam);
-  };
-  const flightUI = () => {
-    const p = sw.tracer, seg = (name, list) => `<div class="seg" role="group" aria-label="${name}" data-f="${name}">${list.map(([l, v]) => `<button data-v="${v}" class="${p && p[name] === v ? 'on' : ''}" aria-pressed="${p && p[name] === v}">${l[0].toUpperCase() + l.slice(1)}</button>`).join('')}</div>`;
-    const d = p && tracer.describe(p);
-    $('#flight').innerHTML = `<h4>Shot tracer</h4><p class="muted small">${p ? 'Drawn from the ball flight you picked, in this camera\'s perspective.' : 'Pick what the ball did and the tracer is drawn from your ball on the video.'}</p>
-      <div class="flightrow"><span>Start</span>${seg('start', tracer.START)}</div>
-      <div class="flightrow"><span>Curve</span>${seg('curve', tracer.CURVE)}</div>
-      <div class="flightrow"><span>Height</span>${seg('height', tracer.HEIGHT)}</div>
-      ${d ? `<p class="flightread"><b>${esc(d.name)}</b> <span>${esc(d.text)}</span> <span>${esc(d.fix)}</span></p>` : ''}`;
-    $('#flight').querySelectorAll('.seg').forEach(g => g.addEventListener('click', async e => {
-      const b = e.target.closest('button'); if (!b) return;
-      sw.tracer = { ...tracer.DEFAULT, ...(sw.tracer || {}), [g.dataset.f]: +b.dataset.v };
-      setFlight(); flightUI(); await store.put('sessions', s);
-      if (v.paused) { v.currentTime = Math.min(t1 - 0.02, tImp + (t1 - tImp) * 0.9); }
-    }));
-  };
-  setFlight(); flightUI();
   wrap._rp = mountReplay($('#rpRoot'), {
     v, frames, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
     faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage,
     ball: sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : null,
-    flightPts: () => flightPts,
-    onFrame: (g, t, sc) => { if (flightPts.length && t >= tImp) { const k = (t - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), sc); } },
   });
 }
 

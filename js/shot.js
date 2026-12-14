@@ -4,7 +4,10 @@
 //     swing makes at most a swish, which rises slowly. We look for a click within ±0.12 s of the measured impact.
 //  2. The ball: a small, bright, round spot on the ground near the clubhead at address that is gone a quarter
 //     of a second after impact. A practice swing leaves it (or there was no ball to begin with).
-// If neither can tell (muted video and no visible ball), the swing counts as a shot, as before.
+//  3. The routine (only when 1 and 2 can't tell): a practice swing is slower than the real swing next to it
+//     (rehearsal before or after the shot), or taken away from where the next swing is hit, then the golfer
+//     steps in. Only swings in the same video within 40 s of each other are compared.
+// If none can tell (one swing, muted, no visible ball), the swing counts as a shot.
 // The pure parts (transients, ballBlobs, classify) have no DOM and are tested in test/synthetic.mjs.
 
 // ---------- Sound ----------
@@ -143,7 +146,7 @@ export async function ballCheck(v, frames, sw, fps, seek) {
 // swings: [{ t: { impact } (frames) }], fps; hits: transients() output or null; balls: ballCheck results (per swing) or [].
 // Returns per swing { hit: true|false|null, by: 'sound'|'ball'|'sound+ball'|null }.
 export function classify(swings, fps, hits, balls = []) {
-  const near = 0.12;
+  const near = Math.max(0.12, 5 / (fps || 30)); // impact from pose can be a frame or two off at low frame rates
   const imp = swings.map(sw => (sw.t.impact + 0.5) / fps);
   let sound = swings.map(() => null);
   if (hits && hits.length) {
@@ -158,6 +161,27 @@ export function classify(swings, fps, hits, balls = []) {
     if (s === true || b === true) return { hit: true, by: s === true && b === true ? 'sound+ball' : s === true ? 'sound' : 'ball' };
     if (s === false || b === false) return { hit: false, by: s === false && b === false ? 'sound+ball' : s === false ? 'sound' : 'ball' };
     return { hit: null, by: null };
+  });
+}
+
+// Third signal, for swings classify() could not decide. info per swing: { t (impact, s), speed (peak hand
+// speed), feet: [x, y] (ankle midpoint at address, px), L (torso length at address, px) }. cls: classify() output.
+// Returns a new list; decided swings are kept as they are.
+export function routine(cls, info) {
+  const SLOW = 0.85, STEP = 0.6, GAP = 40;
+  return cls.map((c, i) => {
+    if (c.hit !== null) return c;
+    const me = info[i];
+    if (!me || !(me.speed > 0)) return c;
+    for (let j = 0; j < info.length; j++) {
+      const o = info[j];
+      if (j === i || !o || !(o.speed > 0) || Math.abs(o.t - me.t) > GAP || cls[j].hit === false) continue;
+      if (me.speed <= o.speed * SLOW) return { hit: false, by: 'slower' };
+      const L = Math.max(me.L || 0, o.L || 0);
+      if (j > i && L > 0 && me.feet && o.feet && Math.hypot(me.feet[0] - o.feet[0], me.feet[1] - o.feet[1]) >= STEP * L && me.speed <= o.speed)
+        return { hit: false, by: 'stepped' };
+    }
+    return c;
   });
 }
 

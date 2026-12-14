@@ -18,7 +18,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection and the tracer with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
@@ -35,8 +35,8 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 
 ## Guided replay
 - `js/replay.js` drives the session's player: guided stops at setup/top/pre-impact/finish with a coaching line each, three live measurements with a synced graph, and one large pane that shows the video with its skeleton scan, or (toggle) a cut-out "studio" view (MediaPipe segmentation masks, stored run-length encoded at 120 px wide only for frames inside swings, an optional field on the `poses` record). Outlines are made after tracking (`trackOutlines`), only for swing frames and only on the GPU path: segmentation on the CPU path (always used on iPhone) hangs or aborts. Without a stored outline the replay cuts the golfer out with a body-shaped mask drawn from the joints (`bodyMask`). The rotatable 3D view was removed at the owner's request; older `poses` records may still carry a `world` field, which is ignored.
+- Practice swings (`js/shot.js`): impact click in the audio, then the ball leaving its spot; when neither can tell, the routine: a swing clearly slower than a neighbouring swing in the same video (within 40 s), or taken away from where the next swing is hit, is practice. The user can flip any swing, and "Copy shot details for Claude" copies each swing's evidence. The shot tracer was removed at the owner's request; old sessions may still carry `tracer` fields, which are ignored.
 - The clubhead path is estimated from the hands and arms (the pose model does not see the club) and is always drawn dashed and labelled "estimate".
-- The shot tracer is drawn on both the video and the cut-out scan (the scan widens to take in the flight).
 
 ## Coaching diagrams
 - `js/anim.js` animates a jointed 3D golfer (pelvis and chest turn about the spine, hands on a tilted swing plane, wrist hinge and release, two-bone arms and legs) seen down the line or face on, drawn as a smooth human golfer by `js/human3d.js` (SVG keeps the guides and props). Fault params bend the model swing; drills add props and guides in the projected 2D space.

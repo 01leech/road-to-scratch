@@ -24,15 +24,20 @@ const disc = (cx, cy, r) => { for (let y = 0; y < h; y++) for (let xx = 0; xx < 
 disc(30, 25, 4); for (let xx = 50; xx < 78; xx++) for (let y = 10; y < 12; y++) { lum[y * w + xx] = 240; sat[y * w + xx] = 5; }
 const bl = ballBlobs(lum, sat, w, h, 4);
 ok(bl.length === 1 && Math.abs(bl[0].x - 30) < 1 && Math.abs(bl[0].y - 25) < 1, `one ball found at (30,25): ${JSON.stringify(bl.map(b => [b.x.toFixed(1), b.y.toFixed(1)]))}`);
-// tracer
-const T = await import('../js/tracer.js');
-ok(T.describe({ start: -1, curve: 2 }).name === 'Pull-slice' && /out-to-in/.test(T.describe({ start: -1, curve: 2 }).text), 'pull-slice reads as out-to-in path');
-ok(T.describe({ start: 1, curve: -1 }).name === 'Push-draw' && /in-to-out/.test(T.describe({ start: 1, curve: -1 }).text), 'push-draw reads as in-to-out path');
-const tr3 = T.trajectory({ start: 0, curve: 2, height: 1 }, '7i');
-ok(tr3[0].every(v => Math.abs(v) < 1e-9) && tr3.at(-1)[1] < 1 && tr3.at(-1)[0] > 5 && Math.max(...tr3.map(p => p[1])) > 20, 'slice lands right of the line, rises and comes down');
-const cam = T.camera({ ball: [500, 900], L: 200, hipY: 600, view: 'dtl', handed: 'right' });
-const pr = T.project(tr3, cam);
-ok(Math.abs(pr[0][0] - 500) < 1e-6 && Math.abs(pr[0][1] - 900) < 1e-6 && pr.at(-1)[1] < 900 && pr.at(-1)[1] > 560 && pr.at(-1)[0] > 500, 'down the line: starts at the ball, lands near the horizon, right of the start');
-const prL = T.project(tr3, { ...cam, side: -1 });
-ok(prL.at(-1)[0] < 500, 'left-hander: mirrored');
+// routine: when sound and ball can't tell
+const { routine } = await import('../js/shot.js');
+const U = { hit: null, by: null }, inf = (t, speed, fx = 500) => ({ t, speed, feet: [fx, 900], L: 200 });
+let r = routine([U, U], [inf(5, 18), inf(20, 25)]);
+ok(r[0].hit === false && r[0].by === 'slower' && r[1].hit === null, 'slow rehearsal before the shot is practice; the shot still counts');
+r = routine([U, U], [inf(5, 25), inf(15, 19)]);
+ok(r[0].hit === null && r[1].hit === false, 'slow rehearsal after the shot is practice');
+r = routine([U, U], [inf(5, 24), inf(15, 25, 700)]);
+ok(r[0].hit === false && r[0].by === 'stepped' && r[1].hit === null, 'swing beside the ball, then stepped in: practice');
+r = routine([U, U, U], [inf(5, 24), inf(45, 25), inf(85, 23.5)]);
+ok(r.every(c => c.hit === null), 'range session of similar full swings: all count');
+r = routine([U, U], [inf(5, 15), inf(90, 25)]);
+ok(r[0].hit === null, 'swings far apart are not compared');
+r = routine([{ hit: true, by: 'sound' }, U], [inf(5, 25), inf(15, 30)]);
+ok(r[0].hit === true, 'a heard shot is never overruled');
+ok(classify([1.5, 3.15].map(t => ({ t: { impact: t * 30 - 0.5 } })), 30, tr, [])[1].hit === true, 'at 30 fps a click 0.15 s from the measured impact still matches');
 process.exit(fail ? 1 : 0);
