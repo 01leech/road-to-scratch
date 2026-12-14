@@ -116,9 +116,13 @@ function mount3D(pane, ctx, sw, fps) {
   const S = swingWorld(ctx.world, sw, fps, ctx.handed);
   if (!S) return null;
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '40 120 520 700'); svg.setAttribute('class', 'rp-3dv'); svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '40 190 520 700'); svg.setAttribute('class', 'rp-3dv'); svg.setAttribute('aria-hidden', 'true');
   pane.appendChild(svg);
-  const floor = A.svgEl('g', {}, svg), man = A.createMannequin(svg, '#2E8A55', { clubDash: true });
+  const floor = A.svgEl('g', {}, svg), R = A.glRenderer();
+  // the smooth GPU golfer on a canvas above the floor; the SVG mannequin if WebGL2 isn't available
+  let man = null, cv = null, c2 = null;
+  if (R) { cv = document.createElement('canvas'); cv.className = 'rp-3dh'; pane.appendChild(cv); c2 = cv.getContext('2d'); }
+  else man = A.createMannequin(svg, '#2E8A55', { clubDash: true });
   const B0 = mannequinFrame(S, sw, sw.address, fps), ball = [B0.clubHead[0], 0.02, B0.clubHead[2]];
   const ring = (cam, c, r) => { let d = ''; for (let a = 0; a <= 48; a++) { const t = a / 48 * Math.PI * 2, q = cam.proj([c[0] + Math.cos(t) * r, 0, c[2] + Math.sin(t) * r]); d += (a ? 'L' : 'M') + q[0].toFixed(1) + ',' + q[1].toFixed(1); } return d; };
   return {
@@ -130,8 +134,15 @@ function mount3D(pane, ctx, sw, fps) {
       floor.innerHTML = `<path d="${ring(cam, c, 0.55)}" fill="rgba(70,50,20,.05)" stroke="rgba(70,50,20,.16)" stroke-width="1.5"/><path d="${ring(cam, c, 1.05)}" fill="none" stroke="rgba(70,50,20,.10)" stroke-width="1.5"/>`
         + `<line x1="${tl0[0]}" y1="${tl0[1]}" x2="${tl1[0]}" y2="${tl1[1]}" stroke="#D9A21B" stroke-width="3" stroke-dasharray="10 8"/>`
         + (i <= sw.impact ? `<circle cx="${bp[0]}" cy="${bp[1]}" r="${(0.022 * cam.scale(bp[2]) + 2).toFixed(1)}" fill="#fff" stroke="#B9AE9C" stroke-width="1.5"/>` : '');
-      man.draw(mannequinFrame(S, sw, i, fps), cam);
+      const B = mannequinFrame(S, sw, i, fps);
+      if (man) { man.draw(B, cam); return; }
+      const r = pane.getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1), VB = [40, 190, 520, 700];
+      const w = Math.round(r.width * d), h = Math.round(r.height * d);
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } else c2.clearRect(0, 0, w, h);
+      const f = A.fitRect(r.width, r.height, VB);
+      R.draw(c2, f.x * d, f.y * d, VB[2] * f.s * d, VB[3] * f.s * d, VB, cam, B, { shirt: '#2E7A4B' });
     },
+    show(on) { svg.style.display = on ? '' : 'none'; if (cv) cv.style.display = on ? '' : 'none'; },
   };
 }
 
@@ -328,7 +339,7 @@ export function mountReplay(root, ctx) {
   b3.addEventListener('click', () => {
     if (!has3D) return;
     if (!v3 && !show3D) { try { v3 = mount3D($('.rp-studio'), ctx, sw, fps); } catch (e) { console.error(e); v3 = null; } if (!v3) return; }
-    show3D = !show3D; v3.svg.style.display = show3D ? '' : 'none';
+    show3D = !show3D; v3.show(show3D);
     b3.textContent = show3D ? 'Cut-out view' : 'Rotate 3D ↻'; $('.rp-inset').hidden = true; root.querySelector('.rp-legend').hidden = show3D; root.querySelector('.rp-legend3').hidden = !show3D;
     if (v.paused) requestAnimationFrame(render);
   });

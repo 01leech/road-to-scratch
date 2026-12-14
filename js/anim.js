@@ -3,6 +3,7 @@
 // (FO: facing the camera, target to the right), projected and shaded in SVG. No assets; one shared animation loop that only
 // runs for diagrams on screen. Right-handed figure (the diagrams are teaching pictures, not your video).
 
+import { renderer as glRenderer, fitRect } from './human3d.js';
 const NS = 'http://www.w3.org/2000/svg';
 const D2R = Math.PI / 180;
 const ease = s => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, s)))) / 2;
@@ -206,7 +207,7 @@ export function makeCam(eye, at, origin, pxm = PXM) {
   const ref = (p) => { const q = V.sub(p, eye); return [V.dot(q, r), V.dot(q, u), V.dot(q, f)]; };
   const o = ref([0, 0, 0]), F = pxm * o[2];
   const ox = origin[0] - F * o[0] / o[2], oy = origin[1] + F * o[1] / o[2];
-  return { proj: p => { const q = ref(p); return [ox + F * q[0] / Math.max(0.2, q[2]), oy - F * q[1] / Math.max(0.2, q[2]), q[2]]; }, scale: z => F / Math.max(0.2, z) };
+  return { proj: p => { const q = ref(p); return [ox + F * q[0] / Math.max(0.2, q[2]), oy - F * q[1] / Math.max(0.2, q[2]), q[2]]; }, scale: z => F / Math.max(0.2, z), params: { eye, r, u, f, F, ox, oy } };
 }
 // Turn round the golfer: yaw 0 = down the line (from behind the hands), π/2 = face on.
 export function orbitCam(yaw, origin, pxm, { dist = 4.6, height = 1.35, at = [0, 0.95, 0.25] } = {}) {
@@ -290,7 +291,7 @@ function drawFigure(F, J, o, P) {
   { // club: shaft plus a short, thicker head
     const c = F.parts.club;
     if (J.head2) {
-      c.g.style.display = '';
+      if (!F.hidden) c.g.style.display = '';
       const h = pr.hand, e = pr.clubHead, z = (h[2] + e[2]) / 2;
       L(c.main, h, e); set(c.main, { 'stroke-width': (0.014 * cam.scale(z) + 1).toFixed(1) });
       const toe = cam.proj(V.add(B.clubHead, V.mul(V.norm(V.cross(B.club, [0, 1, 0.0001])), -0.07)));
@@ -323,6 +324,28 @@ export function createMannequin(parent, color = C.fix, { clubDash = false } = {}
   } };
 }
 export { el as svgEl };
+export { glRenderer, fitRect };
+
+// The smooth GPU golfer (human3d.js) under the SVG: the SVG keeps the guides, props, ball, labels and trail.
+// Returns null when WebGL2 isn't there; the SVG figure is used then.
+function glLayer(stage, svg, vbFull) {
+  const R = glRenderer(); if (!R) return null;
+  const c = document.createElement('canvas'); c.className = 'anim-gl'; stage.insertBefore(c, svg);
+  const g2 = c.getContext('2d');
+  return {
+    begin() { // size to the stage, clear; returns the diagram-to-pixel mapping
+      const r = stage.getBoundingClientRect(), d = Math.min(1.5, window.devicePixelRatio || 1);
+      const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d));
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } else g2.clearRect(0, 0, w, h);
+      const f = fitRect(r.width, r.height, vbFull); return { d, f };
+    },
+    figure(m, ox, vb, cam, B, opts) { // vb: this figure's own diagram rect; ox: its shift inside the SVG
+      const { d, f } = m; if (R.lost) return;
+      R.draw(g2, (f.x + (vb[0] + ox - vbFull[0]) * f.s) * d, (f.y + (vb[1] - vbFull[1]) * f.s) * d, vb[2] * f.s * d, vb[3] * f.s * d, vb, cam, B, opts);
+    },
+  };
+}
+function hideSvgBody(F) { for (const k in F.parts) if (k !== 'chestClub') F.parts[k].g.style.display = 'none'; F.shadow.style.display = 'none'; F.hidden = true; }
 
 // guides: drawn once from the address pose of the fixed swing
 function drawGuides(g, view, kind, A, T) {
@@ -486,12 +509,14 @@ function frameFor(seg, t) { const T = total(seg); return stateAt(seg, ((t % T) +
 function mountFault(root, id) {
   const spec = FAULT_ANIM[id]; if (!spec) return;
   const view = spec.view, [x0, y0, w, h] = VB[view];
-  root.innerHTML = `<svg viewBox="${x0} ${y0} ${w * 2} ${h}" role="img" aria-label="Animation: your swing with this fault next to the corrected swing"></svg><div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${spec.watch.replace(/[&<>]/g, '')}</span></div>`;
+  root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w * 2} ${h}" role="img" aria-label="Animation: your swing with this fault next to the corrected swing"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${spec.watch.replace(/[&<>]/g, '')}</span></div>`;
   const svg = root.querySelector('svg');
   el('rect', { x: x0 + w - 1, y: y0 + 20, width: 2, height: h - 40, fill: '#00000014' }, svg);
   const mk = (P, color, label, ox, tmp) => ({ ...buildScene(svg, view, ox, { ...spec, ...tmp }, P, color, label), P, tmp: { ...spec, ...tmp } });
   const yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {});
   const fix = mk({}, C.fix, 'The fix', w, spec.fixTop ? { top: spec.fixTop } : {});
+  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w * 2, h]);
+  if (gl) { hideSvgBody(yours.F); hideSvgBody(fix.F); }
   const segOf = (s, tmp) => timeline({ ...s, ...tmp, backT: tmp.tempo ? tmp.tempo[0] : undefined, downT: tmp.tempo ? tmp.tempo[1] : undefined, slow: spec.tempo ? 1.4 : 2.2 });
   const segFix = segOf(spec, { top: spec.fixTop, tempo: spec.tempo ? [0.9, 0.3] : null });
   let segY = segOf(spec, { top: spec.top, tempo: spec.tempo });
@@ -506,7 +531,11 @@ function mountFault(root, id) {
       const tt = (t - this.t0) % (segY2 ? 2 * T : T), alt = segY2 && tt >= T, lt = tt % T;
       const sY = stillSt || stateAt(alt ? segY2 : segY, Math.min(lt, total(alt ? segY2 : segY) - 1e-3));
       const sF = stillSt || stateAt(segFix, Math.min(lt, total(segFix) - 1e-3));
-      for (const [side, st] of [[yours, sY], [fix, sF]]) { const J = pose(view, st, side.P, side.tmp); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P); }
+      const m = gl && gl.begin();
+      for (const [side, st, ox, col] of [[yours, sY, 0, C.fault], [fix, sF, w, C.fix]]) {
+        const J = pose(view, st, side.P, side.tmp); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P);
+        if (m) gl.figure(m, ox, [x0, y0, w, h], J.cam, J.B, { shirt: col, club: !!J.head2 });
+      }
       if (lt < 0.05) { yours.F.pts = []; fix.F.pts = []; }
     },
   };
@@ -516,9 +545,11 @@ function mountFault(root, id) {
 function mountDrill(root, name) {
   const spec = DRILL_ANIM[name]; if (!spec) return;
   const view = spec.view, [x0, y0, w, h] = VB[view];
-  root.innerHTML = `<svg viewBox="${x0} ${y0} ${w} ${h}" role="img" aria-label="Animation of the drill"></svg><div class="anim-bar"><button class="btn small anim-play" type="button"></button>${spec.metronome ? '<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span class="muted small">${view === 'fo' ? 'Face on' : 'Down the line'}</span></div>`;
+  root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w} ${h}" role="img" aria-label="Animation of the drill"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button>${spec.metronome ? '<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span class="muted small">${view === 'fo' ? 'Face on' : 'Down the line'}</span></div>`;
   const svg = root.querySelector('svg');
   const sc = buildScene(svg, view, 0, spec, {}, C.fix, '');
+  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w, h]);
+  if (gl) hideSvgBody(sc.F);
   const seg = timeline(spec), T = total(seg);
   const beats = [...root.querySelectorAll('.beats i')];
   const backT = 0.9 * (spec.slow ?? 2.2), downT = 0.3 * (spec.slow ?? 2.2);
@@ -529,6 +560,11 @@ function mountDrill(root, name) {
       const lt = (t - this.t0) % T, st = stateAt(seg, Math.min(lt, T - 1e-3));
       const J = pose(view, st, {}, spec); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : st.ph === 'down' ? 1 - st.d : 0;
       drawFigure(sc.F, J, spec, {});
+      if (gl) {
+        let B = J.B;
+        if (spec.leadArmOnly) { const t = V.add(B.hipR, [0.03, -0.14, 0.13]); B = { ...B, trailHand: t, elR: ik(B.shR, t, SEG.upper, SEG.fore, [0.3, 0, -1]) }; } // trail hand off the club
+        const m = gl.begin(); gl.figure(m, 0, [x0, y0, w, h], J.cam, B, { shirt: C.fix, club: !!J.head2 });
+      }
       if (sc.spineClub) { const ang = (90 + (J.spine)) * D2R, dir = [Math.sin(J.spine * D2R), -Math.cos(J.spine * D2R)], base = [J.hip[0] - 34 * Math.cos(J.spine * D2R) - 10, J.hip[1] - 34 * Math.sin(J.spine * D2R) + 30]; L(sc.spineClub, base, [base[0] + dir[0] * 330, base[1] + dir[1] * 330]); void ang; }
       if (beats.length) { // 3 beats back, 1 down: light the beat in progress
         const a = 0.7, k = lt < a ? -1 : lt < a + backT ? Math.floor((lt - a) / (backT / 3)) : lt < a + backT + downT ? 3 : -1;
