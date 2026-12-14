@@ -8,9 +8,12 @@ import * as i18n from './i18n.js';
 import * as shot from './shot.js';
 import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
+import { practiceReport, TARGETS } from './practice.js';
+import { gameVerdict } from './verdict.js';
+import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-l';
+export const VERSION = '2026.12.14-m';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -64,6 +67,7 @@ function route() {
   if (h.startsWith('session-')) renderSession(h.slice(8));
   else if (h === 'progress') renderProgress();
   else if (h === 'plan') renderPlan();
+  else if (h === 'practice') renderPractice();
   else if (h === 'course') renderCourse();
   else if (h === 'quiz') renderQuiz();
   else if (h === 'data') renderData();
@@ -542,23 +546,106 @@ function renderProgress() {
   trendRO.observe($('#trend'));
 }
 
-// ---------------- Plan ----------------
-function renderPlan() {
+// ---------------- My game (verdict + plan) ----------------
+const latestVideoFaults = () => {
   const latest = ['dtl', 'fo'].map(v => sessions.find(s => s.view === v)).filter(Boolean);
   const faults = [];
   for (const s of latest) for (const f of s.faults) if (!faults.some(x => x.id === f.id)) faults.push(f);
+  return { latest, faults };
+};
+const SRC = { course: 'On course', range: 'Practice', video: 'Swing video' };
+const drillHTML = w => `${w.feel ? `<p><b>Feel:</b> ${esc(w.feel)}</p>` : ''}${w.drill ? `<p><b>Drill:</b> ${esc(w.drill)}</p>` : ''}${w.check ? `<p><b>Checkpoint:</b> ${esc(w.check)}</p>` : ''}`;
+
+function renderPlan() {
+  const { latest, faults } = latestVideoFaults();
   const practice = practiceInsights(rangeSessions, settings.handed);
+  const rep = practiceReport(rangeSessions, settings.handed, { last: 5 });
+  const V = gameVerdict({ stats, faults, FAULTS, practice: rep, clubs, handed: settings.handed, video: { sessions: sessions.length, latest: sessions[0]?.date } });
   const prios = applyPractice(priorities(faults, stats, settings.handed), practice.boosts);
   const notes = courseInsights(stats);
   const plan = practicePlan(prios, stats, 3);
-  view.innerHTML = `<h1>Your plan</h1>
+  const cov = V.coverage, word = { strength: 'Strength', ok: 'OK', leak: 'Leak', unknown: 'No data' }, tag = { strength: 'ok', ok: 'warn', leak: 'bad', unknown: '' };
+  view.innerHTML = `<h1>My game</h1>
+  <section class="card verdict"><p class="muted small">Your verdict · from what Swing Lab can see</p>
+    <h2>${esc(V.headline)}</h2>
+    ${V.handicap !== null ? `<p><b>Handicap ${esc(V.handicap)}</b> · <span>${esc(V.level)}</span>${V.toScratch ? ` · <span>about ${esc(Math.round(V.toScratch * 10) / 10)} strokes from scratch</span>` : ''}${V.sgAll !== null ? ` · <span>strokes gained ${V.sgAll > 0 ? '+' : ''}${esc(V.sgAll.toFixed(1))} a round against your Arccos benchmark</span>` : ''}</p>` : ''}
+    <div class="cov">
+      <span class="tag ${cov.course ? 'ok' : ''}">${cov.course ? 'On-course stats' : 'No on-course stats'}</span>
+      <span class="tag ${cov.video ? 'ok' : ''}">${cov.video ? `${cov.video} swing video sessions` : 'No swing videos'}</span>
+      <span class="tag ${cov.practice ? 'ok' : ''}">${cov.practice ? `${cov.practice} practice shots` : 'No practice shots'}</span>
+      <span class="tag ${V.confidence === 'high' ? 'ok' : V.confidence === 'medium' ? 'warn' : 'bad'}">Confidence: ${esc(V.confidence)}</span>
+    </div>
+    ${charts.areaBars(V.areas)}
+    <p class="muted small">${V.areas.some(a => a.sg !== null) ? 'Bars are strokes gained per round against your Arccos benchmark (0 = the benchmark). ' : ''}On-course numbers decide each rating when you have them; practice and swing videos explain why.</p>
+  </section>
+  ${V.priorities.length ? `<section class="card"><h3>Work on next</h3>${V.priorities.map((p, i) => `<details ${i === 0 ? 'open' : ''} class="prio"><summary>${i + 1}. ${esc(p.title)} <span class="tag">${esc(p.area)}</span></summary>${p.text ? `<p>${esc(p.text)}</p>` : ''}${p.why && p.why.length ? `<p class="muted small"><b>Also showing up:</b> ${esc(p.why.join('; '))}</p>` : ''}${drillHTML(p)}${p.fault ? `<p class="muted small"><span>Your swing videos show this too:</span> <b>${esc(FAULTS[p.fault]?.name || p.fault)}</b>. <span>The full fix is in the plan below.</span></p>` : ''}</details>`).join('')}</section>` : ''}
+  <section class="card"><h3>Area by area</h3>${V.areas.map(a => `<div class="area"><div class="row" style="justify-content:space-between"><b>${esc(a.name)}</b><span class="tag ${tag[a.rating]}">${esc(word[a.rating])}${a.basis === 'range' ? ' · practice only' : ''}</span></div>
+    ${a.evidence.length ? `<ul class="ev">${a.evidence.map(e => `<li class="${e.tone}"><span class="src">${esc(SRC[e.src])}</span> ${esc(e.text)}</li>`).join('')}</ul>` : `<p class="muted small">${a.id === 'short' || a.id === 'putting' ? 'Enter your Arccos short game and putting numbers on the Course tab to rate this.' : 'Add on-course stats, practice shots or a swing video to rate this.'}</p>`}</div>`).join('')}</section>
+  ${V.notes.length ? `<section class="card"><h3>Practice and course together</h3><ul>${V.notes.map(n => `<li>${esc(n.text)}</li>`).join('')}</ul></section>` : ''}
+  <div class="row" style="margin:6px 0 18px;gap:8px"><a class="btn small" href="#practice">Practice by club</a><a class="btn small" href="#data">Update my data</a></div>
+  <h2 style="margin-top:8px">Your plan</h2>
   <p class="muted">Built from your latest ${latest.map(s => s.view === 'fo' ? 'face-on' : 'down-the-line').join(' and ') || ''} analysis${notes.length ? ' and your course stats' : ''}.</p>
   ${!latest.length ? '<div class="card"><p>Analyse a swing first and your priorities appear here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>' : ''}
   ${notes.length ? `<section class="card"><h3>Where your strokes go</h3><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></section>` : `<section class="card"><h3>Add your Arccos stats</h3><p class="muted">Enter your strokes gained and miss pattern on the Course tab so your plan balances swing work against short game and putting.</p><a class="btn small" href="#data">Import Arccos stats</a></section>`}
-  ${practice.notes.length ? `<section class="card"><h3>From your practice data</h3><ul>${practice.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul><a class="btn small" href="#data">Manage practice data</a></section>` : `<section class="card"><h3>Add practice numbers</h3><p class="muted">Paste your range or launch-monitor shots (RangeX or similar) so club path, face, strike and dispersion count toward your priorities.</p><a class="btn small" href="#data">Import practice data</a></section>`}
+  ${rangeSessions.length ? '' : `<section class="card"><h3>Add practice numbers</h3><p class="muted">Paste your range or launch-monitor shots (RangeX or similar) so club path, face, strike and dispersion count toward your priorities.</p><a class="btn small" href="#data">Import practice data</a></section>`}
   ${prios.length ? `<section class="card"><h3>Priorities</h3>${prios.map((p, i) => `<details ${i === 0 ? 'open' : ''}><summary>${i + 1}. ${esc(FAULTS[p.id]?.name || p.id)}</summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${p.why.length ? `<p><b>Course link:</b> ${esc(p.why.join('; '))}.</p>` : ''}${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${prios.length ? `<section class="card"><h3>This week: 3 practice sessions</h3>${plan.map(d => `<div class="plan-day"><b>Session ${d.day} · about ${d.blocks.reduce((a, b) => a + b.mins, 0)} min</b><ul>${d.blocks.map(b => `<li>${b.mins} min: ${esc(b.text)}</li>`).join('')}</ul></div>`).join('')}</section>` : ''}
   <section class="card"><h3>Fault library</h3><p class="muted small">Every fault Swing Lab can detect, with the full fix.</p>${Object.keys(FAULTS).map(id => `<details><summary>${esc(FAULTS[id].name)} <span class="tag">${FAULTS[id].view === 'fo' ? 'Face on' : FAULTS[id].view === 'dtl' ? 'Down the line' : 'Any angle'}</span></summary>${fixHTML(id)}</details>`).join('')}</section>`;
+}
+
+// ---------------- Practice (launch-monitor shots by club) ----------------
+let practiceView = { last: 5, club: null };
+function renderPractice() {
+  if (!rangeSessions.some(r => r.shots && r.shots.length)) {
+    view.innerHTML = `<h1>Practice</h1><div class="card empty"><h2>No practice shots yet</h2><p class="muted">Add your RangeX (or other launch-monitor) shots and this page shows, club by club, where they land, how you strike it, your face and path, and what to work on.</p><a class="btn primary" href="#data">Import practice data</a></div>`;
+    return;
+  }
+  const all = practiceReport(rangeSessions, settings.handed);
+  const lastOpts = [[1, 'Last session'], [5, 'Last 5 sessions'], [0, 'All']].filter(([n]) => n === 0 || n === 1 || all.sessions > n);
+  if (!lastOpts.some(([n]) => n === practiceView.last)) practiceView.last = all.sessions > 1 ? 0 : 1;
+  const rep = practiceReport(rangeSessions, settings.handed, { last: practiceView.last });
+  if (!rep.clubs.some(c => c.club === practiceView.club)) practiceView.club = (rep.clubs.find(c => c.club !== 'Unknown') || rep.clubs[0])?.club;
+  const c = rep.clubs.find(x => x.club === practiceView.club);
+  const f = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '–';
+  const pm = (st, d = 0) => Number.isFinite(st.mean) ? `${f(st.mean, d)}${Number.isFinite(st.sd) ? ` <small>±${f(st.sd, d)}</small>` : ''}` : '–';
+  const side = st => Number.isFinite(st.mean) ? `${f(Math.abs(st.mean))} ${st.mean > 0.5 ? 'R' : st.mean < -0.5 ? 'L' : ''}${Number.isFinite(st.sd) ? ` <small>±${f(st.sd)}</small>` : ''}` : '–';
+  const flip = settings.handed === 'left' ? -1 : 1, T = TARGETS[c.kind] || {};
+  view.innerHTML = `<h1>Practice</h1>
+  <p class="muted"><span>${rep.total} shots from ${rep.sessions} session${rep.sessions === 1 ? '' : 's'}</span>${rep.lastDate ? ` · <span>Latest session</span> <span>${fmtDate(rep.lastDate)}</span>` : ''}<br><span class="small">Distances in yards, speeds in mph.</span></p>
+  ${lastOpts.length > 1 ? `<div class="seg" id="prLast" style="margin-bottom:12px">${lastOpts.map(([n, l]) => `<button data-n="${n}" class="${n === practiceView.last ? 'on' : ''}" aria-pressed="${n === practiceView.last}">${l}</button>`).join('')}</div>` : ''}
+  <section class="card"><h3>Your clubs</h3>${charts.gapping(rep.clubs)}
+    <p class="muted small">Bar = average carry, whisker = ± one standard deviation, orange tick = total with roll.</p>
+    ${rep.gaps.filter(g => g.gap < 6 || g.gap > 18).map(g => `<p class="small"><b>${esc(g.from)} → ${esc(g.to)}</b> <span>${g.gap < 6 ? `Only ${g.gap} yd apart: check lofts or strike.` : `${g.gap} yd apart: a club or a stock three-quarter shot could fill the gap.`}</span></p>`).join('')}
+    <div class="clubpick" id="prClub" role="group" aria-label="Club">${rep.clubs.map(x => `<button data-c="${esc(x.club)}" class="${x.club === c.club ? 'on' : ''}" aria-pressed="${x.club === c.club}"><b>${esc(x.club)}</b><span>${x.n} shot${x.n === 1 ? '' : 's'}</span>${x.work.length ? `<i class="bad">${x.work.length} to work on</i>` : x.good.length ? '<i class="ok">Looking good</i>' : ''}</button>`).join('')}</div>
+  </section>
+  <section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(c.club)}</h2><span class="muted small">${c.n} shot${c.n === 1 ? '' : 's'}</span></div>
+    ${c.club === 'Unknown' ? '<p class="qfb bad">These shots have no club. Load them again on the Import page with the club filled in and they move to the right club.</p>' : ''}
+    ${c.early ? `<p class="muted small">Early read: ${c.n} shot${c.n === 1 ? '' : 's'}. Ten or more of one club give a reliable picture.</p>` : ''}
+    <div class="tiles">
+      <div><span>Carry</span><b>${pm(c.stats.carry)}</b></div>
+      <div><span>Offline</span><b>${side(c.stats.side)}</b></div>
+      <div><span>Smash</span><b>${f(c.stats.smash.mean, 2)}</b>${T.smash ? `<small>target ${T.smash[0].toFixed(2)}+</small>` : ''}</div>
+      <div><span>Club speed</span><b>${pm(c.stats.clubSpeed)}</b></div>
+      <div><span>Path / face</span><b>${f(c.stats.path.mean, 1)}° / ${f(c.stats.face.mean, 1)}°</b></div>
+      <div><span>Attack</span><b>${f(c.stats.attack.mean, 1)}°</b></div>
+    </div>
+    ${c.flagged.length ? `<p class="muted small">${c.flagged.length} shot${c.flagged.length === 1 ? '' : 's'} had club numbers the launch monitor clearly misread (${esc(c.flagged[0].why)}); only ${c.flagged.length === 1 ? 'its' : 'their'} ball flight is used.</p>` : ''}
+    <div class="gw">
+      <div><h3 class="good">Doing well</h3>${c.good.length ? `<ul>${c.good.map(g => `<li><b>${esc(g.title)}</b> ${esc(g.text)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing at target level yet.</p>'}</div>
+      <div><h3 class="bad">Work on</h3>${c.work.length ? c.work.map((w, i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(w.title)}</summary><p>${esc(w.text)}</p>${drillHTML(w)}</details>`).join('') : '<p class="muted small">Nothing stands out. Keep it sharp.</p>'}</div>
+    </div>
+  </section>
+  <section class="grid pcharts">
+    ${(x => x ? `<div class="card"><h3>Where they land</h3>${x}<p class="muted small">Seen from above. Dashed ellipse = where most shots land; cross = average. Darker dots are the latest session.</p></div>` : '')(charts.dispersion(c.shots))}
+    ${(x => x ? `<div class="card"><h3>Face and path</h3>${x}<p class="muted small">On the dashed line the face matches the path and the ball flies straight along it. The further a dot sits from the line, the more the ball curves.</p></div>` : '')(charts.facePath(c.shots, { flip }))}
+    ${(x => x ? `<div class="card"><h3>Strike</h3>${x}<p class="muted small">Red dots are off-centre strikes.</p></div>` : '')(charts.strike(c.shots, T.smash))}
+    ${(x => x ? `<div class="card"><h3>Launch and spin</h3>${x}</div>` : '')(T.spin ? charts.launchSpin(c.shots, { spin: T.spin, launch: T.launch }) : '')}
+    ${(x => x ? `<div class="card"><h3>Carry by session</h3>${x}</div>` : '')(charts.sessionTrend(c.shots, 'carry', { label: 'Carry by session' }))}
+    ${(x => x ? `<div class="card"><h3>Smash by session</h3>${x}</div>` : '')(charts.sessionTrend(c.shots, 'smash', { label: 'Smash by session', band: T.smash ? T.smash[0] : null, digits: 2 }))}
+  </section>
+  <div class="row" style="gap:8px"><a class="btn small" href="#plan">See your overall verdict</a><a class="btn small" href="#data">Add practice shots</a></div>`;
+  $('#prLast')?.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.last = +b.dataset.n; renderPractice(); });
+  $('#prClub').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.club = b.dataset.c; renderPractice(); });
 }
 
 // ---------------- Course (Arccos) ----------------

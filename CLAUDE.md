@@ -9,7 +9,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - `js/analysis.js`: finds swings (address/top/impact/finish), computes metrics, and `diagnose()` turns them into faults.
   Pure functions; no DOM. Distances are in torso lengths (TL) so they don't depend on camera distance.
 - `js/coach.js`: fault library (`FAULTS`), priorities that blend faults with Arccos stats, weekly plan, club picker.
-- `js/app.js`: hash-routed screens (#analyze, #session-<id>, #progress, #plan, #course). `js/store.js`: IndexedDB.
+- `js/app.js`: hash-routed screens (#analyze, #session-<id>, #progress, #practice, #plan = "My game", #course). `js/store.js`: IndexedDB.
 - No build step and no dependencies at runtime. Serve the folder statically (`python3 -m http.server`).
 
 ## Rules
@@ -18,7 +18,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection and the tracer with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection and the tracer with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
@@ -41,3 +41,9 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 ## Coaching diagrams
 - `js/anim.js` animates a jointed 3D golfer (pelvis and chest turn about the spine, hands on a tilted swing plane, wrist hinge and release, two-bone arms and legs) seen down the line or face on, drawn as a smooth human golfer by `js/human3d.js` (SVG keeps the guides and props). Fault params bend the model swing; drills add props and guides in the projected 2D space.
 - `js/human3d.js`: WebGL2 ray-marched golfer (rounded body shapes blended together, cap, shirt, trousers, shoes, glove, club, soft shadow). One shared GL canvas is copied into each 2D canvas; the camera comes from `anim.js` `makeCam`/`orbitCam` so it lines up with the SVG guides. It is a generic figure posed from the joints, not the user's real body. The floor shadow falls away from the camera. Used by the coaching diagrams; without WebGL2 they keep the SVG figure.
+
+## Practice and My game
+- `js/practice.js` (pure): launch-monitor shots stored in kv `range` (sessions of shots, yards and mph, right = positive) analysed per club against per-club-type targets (`TARGETS`): strike (smash, heel/toe guessed from curve against face-to-path), attack, face-to-path, path, start line, dispersion, distance control, launch/spin. Shots with club numbers the monitor clearly misread are flagged and keep only their ball flight. Returns what's going well and a scored work list, each item with feel, drill and checkpoint. Fewer than 10 shots of a club is labelled an early read.
+- `js/charts.js`: SVG strings for the Practice tab (dispersion, face vs path, strike, launch/spin, gapping, per-session trends) and the My game area bars.
+- `js/verdict.js`: `gameVerdict()` blends on-course Arccos stats (these decide each area's rating when present), practice reports and swing-video faults into a verdict per area (driving, approach, short game, putting), top three priorities, and range-vs-course notes.
+- The #plan tab is labelled "My game": the verdict on top, the existing plan below.
