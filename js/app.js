@@ -10,7 +10,7 @@ import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-k';
+export const VERSION = '2026.12.14-l';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -215,9 +215,6 @@ async function run(files) {
         session.swings.push({ ...sw, shots });
       }
       const rec = { fps: tr.fps, frames: store.packFrames(tr.frames) };
-      if (tr.world && tr.world.some(Boolean)) { // full 3D joints for the rotatable view
-        const wa = new Float32Array(tr.world.length * 99).fill(NaN); tr.world.forEach((w, i) => { if (w) wa.set(w, i * 99); }); rec.world = wa;
-      }
       if (res.swings.length) { // the golfer's outline for the cut-out replay, only inside swings; optional
         let ol = tr.masks || null;
         if (!ol && !window.__fakeTrack) {
@@ -429,7 +426,6 @@ async function mountPlayer(s, swIdx) {
   const frames = poseRec ? store.unpackFrames(poseRec.frames) : [];
   const { drawSkeleton, drawPath, maskImage } = await import('./pose.js');
   const { mountReplay } = await import('./replay.js');
-  const body3d = await import('./body3d.js');
   if (!wrap.isConnected) return; // user left the report while the video was loading
   if (wrap._rp) wrap._rp.stop();
   wrap.innerHTML = `<div id="rpRoot"></div><div class="flight" id="flight"></div>`;
@@ -467,11 +463,9 @@ async function mountPlayer(s, swIdx) {
     }));
   };
   setFlight(); flightUI();
-  let world = null;
-  if (poseRec?.world) { world = []; const W = poseRec.world; for (let i = 0; i < W.length / 99; i++) world.push(Number.isNaN(W[i * 99]) ? null : W.subarray(i * 99, i * 99 + 99)); }
   wrap._rp = mountReplay($('#rpRoot'), {
-    v, frames, world, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
-    faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage, anim, body3d,
+    v, frames, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
+    faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage,
     ball: sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : null,
     flightPts: () => flightPts,
     onFrame: (g, t, sc) => { if (flightPts.length && t >= tImp) { const k = (t - tImp) / Math.max(0.05, t1 - tImp); tracer.draw(g, flightPts, 1 - Math.pow(1 - Math.min(1, k * 1.15), 2), sc); } },

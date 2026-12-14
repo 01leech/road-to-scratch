@@ -916,6 +916,7 @@ export default {
 "Very slow backswing": "上杆非常慢",
 "Very useful:": "非常有用：",
 "Video not kept on this device.": "视频未保存在本设备上。",
+"Video view": "视频视图",
 "Video {n} of {n}": "视频 {n}/{n}",
 "WIND": "风",
 "Wall-at-the-toes check": "脚尖对墙检查",

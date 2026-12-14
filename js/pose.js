@@ -114,7 +114,6 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
   const g = c.getContext('2d', { willReadFrequently: true });
   const n = Math.floor(v.duration * fps);
   const frames = new Array(n).fill(null);
-  const world = new Array(n).fill(null); // full 3D skeleton per frame
   const W0 = [11, 12, 23, 24];
   const t0 = performance.now();
   diag.step = 'tracking'; diag.frames = n; diag.fps = fps; diag.seekTimeouts = 0;
@@ -152,14 +151,13 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
         W0.forEach((k, j) => { const q = r.worldLandmarks[0][k]; w[j * 3] = q.x; w[j * 3 + 1] = q.y; w[j * 3 + 2] = q.z; });
       }
       frames[i] = { p, w };
-      if (r.worldLandmarks && r.worldLandmarks[0]) { const a = new Float32Array(99); r.worldLandmarks[0].forEach((q, k) => { a[k * 3] = q.x; a[k * 3 + 1] = q.y; a[k * 3 + 2] = q.z; }); world[i] = a; }
     }
     if (i % 5 === 0) {
       const el = (performance.now() - t0) / 1000, left = el / (i + 1) * (n - i - 1);
       onProgress(`Tracking your body: frame ${i + 1} of ${n} · about ${Math.ceil(left)} s left`, (i + 1) / n);
     }
   }
-  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration, world };
+  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration };
 }
 
 // The golfer's outline for the frames in ranges ([start, end] pairs), for the replay's cut-out view.

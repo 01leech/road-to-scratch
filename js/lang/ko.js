@@ -916,6 +916,7 @@ export default {
 "Very slow backswing": "매우 느린 백스윙",
 "Very useful:": "매우 유용:",
 "Video not kept on this device.": "영상은 이 기기에 보관되지 않았습니다.",
+"Video view": "영상 보기",
 "Video {n} of {n}": "영상 {n}/{n}",
 "WIND": "바람",
 "Wall-at-the-toes check": "벽 앞 발끝 확인",

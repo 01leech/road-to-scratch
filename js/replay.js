@@ -1,5 +1,5 @@
-// Guided replay: the swing video with its skeleton on the left, a "studio" view on the right (the golfer cut out
-// of the background, or a 3D skeleton you can turn), three live measurements with a graph that follows the
+// Guided replay: the swing video large with its skeleton scan drawn on it, or (one tap) a "studio" view of the
+// golfer cut out of the background, three live measurements with a graph that follows the
 // playhead, and one coaching line per moment (setup, top, pre-impact, finish). In guided mode the replay stops at
 // each moment and shows that position as an inset.
 // The clubhead path is an estimate from the hands and arms (the pose model tracks the body, not the club), and is
@@ -108,44 +108,6 @@ export function phaseCoach(faults, FAULTS) {
   return out;
 }
 
-// ---------- 3D view ----------
-// Your swing as the shaded mannequin of the coaching diagrams, driven by the cleaned world landmarks (body3d.js),
-// with a floor, the ball and the target line. Drag to turn it. The club is an estimate.
-function mount3D(pane, ctx, sw, fps) {
-  const { swingWorld, mannequinFrame } = ctx.body3d, A = ctx.anim;
-  const S = swingWorld(ctx.world, sw, fps, ctx.handed);
-  if (!S) return null;
-  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '40 190 520 700'); svg.setAttribute('class', 'rp-3dv'); svg.setAttribute('aria-hidden', 'true');
-  pane.appendChild(svg);
-  const floor = A.svgEl('g', {}, svg), R = A.glRenderer();
-  // the smooth GPU golfer on a canvas above the floor; the SVG mannequin if WebGL2 isn't available
-  let man = null, cv = null, c2 = null;
-  if (R) { cv = document.createElement('canvas'); cv.className = 'rp-3dh'; pane.appendChild(cv); c2 = cv.getContext('2d'); }
-  else man = A.createMannequin(svg, '#2E8A55', { clubDash: true });
-  const B0 = mannequinFrame(S, sw, sw.address, fps), ball = [B0.clubHead[0], 0.02, B0.clubHead[2]];
-  const ring = (cam, c, r) => { let d = ''; for (let a = 0; a <= 48; a++) { const t = a / 48 * Math.PI * 2, q = cam.proj([c[0] + Math.cos(t) * r, 0, c[2] + Math.sin(t) * r]); d += (a ? 'L' : 'M') + q[0].toFixed(1) + ',' + q[1].toFixed(1); } return d; };
-  return {
-    svg,
-    draw(i, yaw) {
-      const cam = A.orbitCam(yaw, [300, 765], 255);
-      const c = [(B0.ankL[0] + B0.ankR[0]) / 2, 0, (B0.ankL[2] + B0.ankR[2]) / 2 + 0.15];
-      const tl0 = cam.proj([ball[0] - 0.6, 0, ball[2]]), tl1 = cam.proj([ball[0] + 2.2, 0, ball[2]]), bp = cam.proj(ball);
-      floor.innerHTML = `<path d="${ring(cam, c, 0.55)}" fill="rgba(70,50,20,.05)" stroke="rgba(70,50,20,.16)" stroke-width="1.5"/><path d="${ring(cam, c, 1.05)}" fill="none" stroke="rgba(70,50,20,.10)" stroke-width="1.5"/>`
-        + `<line x1="${tl0[0]}" y1="${tl0[1]}" x2="${tl1[0]}" y2="${tl1[1]}" stroke="#D9A21B" stroke-width="3" stroke-dasharray="10 8"/>`
-        + (i <= sw.impact ? `<circle cx="${bp[0]}" cy="${bp[1]}" r="${(0.022 * cam.scale(bp[2]) + 2).toFixed(1)}" fill="#fff" stroke="#B9AE9C" stroke-width="1.5"/>` : '');
-      const B = mannequinFrame(S, sw, i, fps);
-      if (man) { man.draw(B, cam); return; }
-      const r = pane.getBoundingClientRect(), d = Math.min(2, window.devicePixelRatio || 1), VB = [40, 190, 520, 700];
-      const w = Math.round(r.width * d), h = Math.round(r.height * d);
-      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } else c2.clearRect(0, 0, w, h);
-      const f = A.fitRect(r.width, r.height, VB);
-      R.draw(c2, f.x * d, f.y * d, VB[2] * f.s * d, VB[3] * f.s * d, VB, cam, B, { shirt: '#2E7A4B' });
-    },
-    show(on) { svg.style.display = on ? '' : 'none'; if (cv) cv.style.display = on ? '' : 'none'; },
-  };
-}
-
 // A body-shaped mask from the joints (for videos without a stored outline, e.g. analysed on iPhone): rounded limbs,
 // torso and head sized from the torso length. Drawn opaque on g (an empty canvas) in studio coordinates (x*s + ox);
 // apply it to the picture in one destination-in draw.
@@ -173,15 +135,15 @@ export function mountReplay(root, ctx) {
   const coach = phaseCoach(ctx.faults || [], ctx.FAULTS);
   const stopF = { setup: sw.address, top: sw.top, impact: Math.max(sw.top + 1, sw.impact - Math.max(1, Math.round(fps * 0.03))), finish: sw.finish };
   const t0 = sw.start / fps, t1 = (sw.end + 1) / fps, tf = i => (i + 0.5) / fps;
-  const has3D = !!(ctx.world && ctx.world.some((w, i) => w && i >= sw.start && i <= sw.end));
   const hasMask = !!(ctx.masks && ctx.masks.rle && ctx.masks.rle.some((m, i) => m && i >= sw.start && i <= sw.end));
   root.innerHTML = `<div class="rp">
     <div class="rp-top"><div class="seg" id="rpMode" role="group" aria-label="Replay mode"><button data-m="guided" class="on" aria-pressed="true">▶ Guided replay</button><button data-m="full" aria-pressed="false">Full swing</button></div></div>
     <div class="rp-stage" style="--ar:${clip.w}/${clip.h}">
       <div class="rp-pane rp-video"><span class="rp-pill">Scan on</span><video playsinline muted preload="auto"></video><canvas class="rp-ov"></canvas></div>
-      <div class="rp-pane rp-studio"><button class="rp-pill rp-3d" id="rp3d" ${has3D ? '' : 'disabled title="Re-analyse the video to get the 3D view"'}>Rotate 3D ↻</button><canvas class="rp-st"></canvas>
-        <figure class="rp-inset" hidden><img alt=""><figcaption></figcaption></figure>
-        <div class="rp-legend"><span><i style="border-color:${COLORS[0]}"></i>Clubhead (estimate)</span><span><i class="dot"></i>Ball</span></div><div class="rp-legend rp-legend3" hidden><span>Drag to turn · club and depth are estimates</span></div></div>
+      <div class="rp-pane rp-studio" hidden><canvas class="rp-st"></canvas>
+        <div class="rp-legend"><span><i style="border-color:${COLORS[0]}"></i>Clubhead (estimate)</span><span><i class="dot"></i>Ball</span></div></div>
+      <button class="rp-pill rp-view" id="rpView" aria-pressed="false">Cut-out view</button>
+      <figure class="rp-inset" hidden><img alt=""><figcaption></figcaption></figure>
     </div>
     <div class="rp-chips">${ser.map((d, k) => `<div class="rp-chip"><i style="background:${COLORS[k]}"></i><span>${esc(d.label)}</span><b id="rpv${k}">–</b></div>`).join('')}</div>
     <svg class="rp-graph" id="rpGraph" preserveAspectRatio="none" role="img" aria-label="The three measurements through the swing"></svg>
@@ -193,7 +155,7 @@ export function mountReplay(root, ctx) {
   const $ = s => root.querySelector(s);
   const vEl = $('video'); vEl.replaceWith(v); v.className = ''; v.muted = true; v.playsInline = true; v.loop = false;
   const ov = $('.rp-ov'), og = ov.getContext('2d'), st = $('.rp-st'), sg = st.getContext('2d');
-  let mode = 'guided', speeds = [0.25, 0.5, 1], spd = 0, show3D = false, yaw = ctx.view === 'fo' ? Math.PI / 2 - 0.35 : 0.45, drag = null, touched = false, v3 = null, phase = 'setup', holdUntil = 0, nextStop = 0, lastT = -1, alive = true;
+  let mode = 'guided', speeds = [0.25, 0.5, 1], spd = 0, cutout = false, phase = 'setup', holdUntil = 0, nextStop = 0, lastT = -1, alive = true;
   const stops = PHASES.map(([k]) => k);
 
   // studio crop: the golfer plus the club path, from the whole swing
@@ -231,7 +193,7 @@ export function mountReplay(root, ctx) {
   };
   const showInset = ph => {
     const fig = $('.rp-inset'), img = ctx.shots && ctx.shots[{ setup: 'address', top: 'top', impact: 'impact', finish: 'finish' }[ph]];
-    if (!img || show3D) { fig.hidden = true; return; }
+    if (!img) { fig.hidden = true; return; }
     fig.querySelector('img').src = img; fig.querySelector('figcaption').textContent = PHASES.find(p => p[0] === ph)[2]; fig.hidden = false;
   };
   const phaseAt = i => i < stopF.top - 2 ? 'setup' : i < stopF.impact - 1 ? 'top' : i < stopF.finish - 2 ? 'impact' : 'finish';
@@ -271,13 +233,10 @@ export function mountReplay(root, ctx) {
     const hx = n ? (k / Math.max(1, n - 1)) * 1000 : 0, hl = root.querySelector('#rpHeadL'), hb = root.querySelector('#rpHead2');
     if (hl) { hl.setAttribute('x1', hx); hl.setAttribute('x2', hx); hb.setAttribute('x', hx - 7); }
     $('#rpTime').textContent = `${Math.max(0, t - t0).toFixed(2)} s`;
-    // right: studio
-    const d2 = fit(st), W = st.width, H = st.height;
-    sg.clearRect(0, 0, W, H);
-    if (show3D) {
-      if (!drag && !touched) yaw += 0.003; // a slow turn until you drag it yourself
-      if (v3) v3.draw(i, yaw);
-    } else {
+    // cut-out studio (only while it is the view on screen)
+    if (cutout) {
+      const d2 = fit(st), W = st.width, H = st.height;
+      sg.clearRect(0, 0, W, H);
       // widen the view to take in the shot tracer (only the part inside the camera frame)
       const fp = (ctx.flightPts && ctx.flightPts()) || [], cr = { ...crop };
       if (fp.length) {
@@ -335,17 +294,12 @@ export function mountReplay(root, ctx) {
   $('#rpSpd').addEventListener('click', () => { spd = (spd + 1) % speeds.length; v.playbackRate = speeds[spd]; $('#rpSpd').textContent = ['¼×', '½×', '1×'][spd]; });
   $('#rpSnd').addEventListener('click', () => { v.muted = !v.muted; $('#rpSnd').textContent = v.muted ? 'Sound off' : 'Sound on'; });
   $('#rpMode').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; mode = b.dataset.m; root.querySelectorAll('#rpMode button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); holdUntil = 0; $('.rp-inset').hidden = true; nextStop = stops.findIndex(k => stopF[k] > Math.round(v.currentTime * fps)); if (nextStop < 0) nextStop = stops.length; if (v.paused) v.play().catch(() => {}); });
-  const b3 = $('#rp3d');
-  b3.addEventListener('click', () => {
-    if (!has3D) return;
-    if (!v3 && !show3D) { try { v3 = mount3D($('.rp-studio'), ctx, sw, fps); } catch (e) { console.error(e); v3 = null; } if (!v3) return; }
-    show3D = !show3D; v3.show(show3D);
-    b3.textContent = show3D ? 'Cut-out view' : 'Rotate 3D ↻'; $('.rp-inset').hidden = true; root.querySelector('.rp-legend').hidden = show3D; root.querySelector('.rp-legend3').hidden = !show3D;
+  const bv = $('#rpView');
+  bv.addEventListener('click', () => {
+    cutout = !cutout; $('.rp-studio').hidden = !cutout; $('.rp-video').classList.toggle('rp-under', cutout);
+    bv.textContent = cutout ? 'Video view' : 'Cut-out view'; bv.setAttribute('aria-pressed', cutout);
     if (v.paused) requestAnimationFrame(render);
   });
-  st.addEventListener('pointerdown', e => { if (!show3D) return; touched = true; drag = { x: e.clientX, yaw }; st.setPointerCapture(e.pointerId); });
-  st.addEventListener('pointermove', e => { if (drag) yaw = drag.yaw + (e.clientX - drag.x) * 0.012; });
-  st.addEventListener('pointerup', () => { drag = null; });
   v.addEventListener('seeked', () => { if (v.paused) requestAnimationFrame(render); });
   v.playbackRate = speeds[spd];
   showCoach('setup');
