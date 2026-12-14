@@ -102,8 +102,14 @@ export function mannequinFrame(S, sw, i, fps) {
   B.shL = f[11]; B.shR = f[12]; B.shC = mid(f[11], f[12]);
   B.elL = f[13]; B.elR = f[14];
   B.kneeL = f[25]; B.kneeR = f[26]; B.ankL = f[27]; B.ankR = f[28]; B.toeL = f[31]; B.toeR = f[32];
-  const ears = mid(f[7], f[8]);
-  B.head = lerp(ears, f[0], 0.3);
+  // noisy depth can bend a knee backward: put it back on the toe side of the hip-ankle line
+  B.kneeL = kneeFront(B.hipL, B.kneeL, B.ankL, B.toeL); B.kneeR = kneeFront(B.hipR, B.kneeR, B.ankR, B.toeR);
+  // the head stays on the neck: within 40 degrees of the spine, at a natural distance from the shoulders
+  const ears = mid(f[7], f[8]), sp = norm(sub(B.shC, B.pel));
+  let hu = sub(lerp(ears, f[0], 0.3), B.shC); const hl = Math.min(0.3, Math.max(0.2, Math.hypot(...hu)));
+  hu = norm(hu); const c = dot(hu, sp);
+  if (!(c >= Math.cos(0.7))) { const perp = norm(sub(hu, mul(sp, c))); hu = isFinite(perp[0]) ? add(mul(sp, Math.cos(0.7)), mul(perp, Math.sin(0.7))) : sp; }
+  B.head = add(B.shC, mul(hu, hl));
   B.neck = lerp(B.shC, B.head, 0.35);
   const grip = f2 => lerp(mid(f2[15], f2[16]), mid(f2[19], f2[20]), 0.4);
   B.hand = grip(f);
@@ -112,6 +118,13 @@ export function mannequinFrame(S, sw, i, fps) {
   B.clubHead = add(B.hand, mul(B.club, 0.94));
   B.spineDir = norm(sub(B.shC, B.pel)); B.latC = norm(sub(B.shL, B.shR)); B.fwdC = norm(cross(B.latC, B.spineDir));
   return B;
+}
+
+function kneeFront(hip, knee, ank, toe) {
+  const ax = norm(sub(ank, hip)), fwd = [toe[0] - ank[0], 0, toe[2] - ank[2]];
+  let n = sub(fwd, mul(ax, dot(fwd, ax))); const l = Math.hypot(...n); if (!(l > 1e-6)) return knee; n = mul(n, 1 / l);
+  const off = dot(sub(knee, hip), n);
+  return off < 0 ? sub(knee, mul(n, 2 * off)) : knee;
 }
 
 // Club direction estimate (unit vector from the hands toward the clubhead).

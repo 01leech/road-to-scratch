@@ -30,54 +30,69 @@ float sdRC(vec3 p, vec3 a, vec3 b, float r1, float r2) { // round cone (Inigo Qu
 float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
 vec2 U(vec2 a, vec2 b, float k) { float h = max(k - abs(a.x - b.x), 0.0) / k; return vec2(min(a.x, b.x) - h * h * k * 0.25, a.x < b.x ? a.y : b.y); }
 
-// materials: 1 skin, 2 shirt, 3 trousers, 4 shoes, 5 cap, 6 glove, 7 shaft, 8 clubhead
+// ellipsoid with radii r in the frame (X, Y, Z) round c (Inigo Quilez's bound)
+float E(vec3 p, vec3 c, vec3 X, vec3 Y, vec3 Z, vec3 r) { vec3 v = p - c, q = vec3(dot(v, X), dot(v, Y), dot(v, Z));
+  float k0 = length(q / r), k1 = length(q / (r * r)); return k0 * (k0 - 1.0) / max(k1, 1e-5); }
+
+// materials: 1 skin, 2 shirt, 3 trousers, 4 shoes, 5 cap, 6 glove, 7 shaft, 8 clubhead, 9 belt
 vec2 map(vec3 p) {
   vec3 pel = J[0], shC = J[1], shL = J[2], shR = J[3], elL = J[4], elR = J[5], hL = J[6], hR = J[7];
   vec3 hipL = J[8], hipR = J[9], kL = J[10], kR = J[11], aL = J[12], aR = J[13], tL = J[14], tR = J[15], hd = J[16], nk = J[17];
-  vec3 sp = normalize(shC - pel), lat = normalize(shL - shR), fw = normalize(cross(lat, sp));
-  vec3 latH = normalize(hipL - hipR), fwH = normalize(cross(latH, vec3(0.0, 1.0, 0.0)));
-  // torso: two blended columns make it wider than it is deep, shoulders across the top
-  vec3 w0 = pel + sp * 0.13, c0 = shC - sp * 0.075;
-  float t = smin(sdRC(p, w0 + latH * 0.05, c0 + lat * 0.075, 0.1, 0.105), sdRC(p, w0 - latH * 0.05, c0 - lat * 0.075, 0.1, 0.105), 0.05);
-  t = smin(t, sdRC(p, shL - sp * 0.01, shR - sp * 0.01, 0.058, 0.058), 0.07);
-  t = smin(t, sdRC(p, shL, elL, 0.054, 0.046), 0.04);   // sleeves
-  t = smin(t, sdRC(p, shR, elR, 0.054, 0.046), 0.04);
-  vec2 d = vec2(t, 2.0);
-  // hips and glutes
-  float h = sdRC(p, hipL, hipR, 0.105, 0.105);
-  h = smin(h, sdRC(p, pel + sp * 0.02, w0, 0.125, 0.115), 0.06);
-  h = smin(h, length(p - (hipL - fwH * 0.035 - vec3(0.0, 0.02, 0.0))) - 0.075, 0.06);
-  h = smin(h, length(p - (hipR - fwH * 0.035 - vec3(0.0, 0.02, 0.0))) - 0.075, 0.06);
-  h = smin(h, min(sdRC(p, hipL, kL, 0.08, 0.055), sdRC(p, hipR, kR, 0.08, 0.055)), 0.05);
-  h = smin(h, min(sdRC(p, kL, aL, 0.054, 0.04), sdRC(p, kR, aR, 0.054, 0.04)), 0.03);
-  d = U(d, vec2(h, 3.0), 0.035);
+  // frames: chest (la, sp, fw), hips (lh, sp, fh), waist between them
+  vec3 sp = normalize(shC - pel);
+  vec3 la = normalize(shL - shR); la = normalize(la - sp * dot(la, sp)); vec3 fw = cross(la, sp);
+  vec3 lh = normalize(hipL - hipR); lh = normalize(lh - sp * dot(lh, sp)); vec3 fh = cross(lh, sp);
+  vec3 lm = normalize(la + lh), fm = cross(lm, sp);
+  // torso: ribcage, waist, pelvis and glutes, with the shoulder girdle across the top
+  float t = E(p, shC - sp * 0.155 + fw * 0.008, la, sp, fw, vec3(0.158, 0.2, 0.112));
+  t = smin(t, E(p, pel + sp * 0.2, lm, sp, fm, vec3(0.138, 0.15, 0.094)), 0.08);
+  t = smin(t, E(p, pel + sp * 0.03, lh, sp, fh, vec3(0.158, 0.12, 0.108)), 0.07);
+  t = smin(t, min(length(p - (hipL - fh * 0.045 - sp * 0.035)), length(p - (hipR - fh * 0.045 - sp * 0.035))) - 0.068, 0.05);
+  t = smin(t, sdRC(p, shL - sp * 0.02 - fw * 0.005, shR - sp * 0.02 - fw * 0.005, 0.052, 0.052), 0.08);
+  // trapezius: the slope from the neck down to each shoulder
+  vec3 tb = shC + sp * 0.045 - fw * 0.025;
+  t = smin(t, min(sdRC(p, tb, shL - sp * 0.005 - fw * 0.01, 0.052, 0.042), sdRC(p, tb, shR - sp * 0.005 - fw * 0.01, 0.052, 0.042)), 0.06);
+  // thighs and shins (trousers), blended into the pelvis
+  float lg = min(sdRC(p, hipL, kL, 0.09, 0.062), sdRC(p, hipR, kR, 0.09, 0.062));
+  lg = smin(lg, min(sdRC(p, kL, aL + vec3(0.0, 0.01, 0.0), 0.058, 0.048), sdRC(p, kR, aR + vec3(0.0, 0.01, 0.0), 0.058, 0.048)), 0.06);
+  t = smin(t, lg, 0.05);
+  // shirt above the waist, a belt, trousers below
+  float ws = dot(p - (pel + sp * 0.115), sp);
+  vec2 d = vec2(t, ws > 0.016 ? 2.0 : ws > -0.014 ? 9.0 : 3.0);
+  // short polo sleeves with the deltoids under them
+  float sl = min(sdRC(p, shL, mix(shL, elL, 0.48), 0.054, 0.05), sdRC(p, shR, mix(shR, elR, 0.48), 0.054, 0.05));
+  sl = smin(sl, min(length(p - (shL - sp * 0.01)), length(p - (shR - sp * 0.01))) - 0.05, 0.06);
+  d = U(d, vec2(sl, 2.0), 0.06);
+  // bare arms: upper arm, forearm (fuller near the elbow), trail hand with a thumb
+  vec3 dl = normalize(hL - elL), dr = normalize(hR - elR);
+  float ar = min(sdRC(p, shL, elL, 0.045, 0.037), sdRC(p, shR, elR, 0.045, 0.037));
+  vec3 mL = mix(elL, hL, 0.32), mR = mix(elR, hR, 0.32);
+  ar = smin(ar, min(sdRC(p, elL, mL, 0.037, 0.04), sdRC(p, elR, mR, 0.037, 0.04)), 0.02);
+  ar = smin(ar, min(sdRC(p, mL, hL - dl * 0.01, 0.04, 0.026), sdRC(p, mR, hR - dr * 0.01, 0.04, 0.026)), 0.02);
+  float hn = sdRC(p, hR - dr * 0.01, hR + dr * 0.06, 0.032, 0.029);
+  ar = smin(ar, hn, 0.02);
+  // neck and head; the face looks at the ball, between where the hips and the chest point
+  vec3 hu = normalize(mix(sp, normalize(hd - nk), 0.6)), hf0 = normalize(fh * 0.6 + fw * 0.4);
+  vec3 hl = normalize(cross(hu, hf0)), hf = cross(hl, hu);
+  float n = sdRC(p, shC - fw * 0.012, nk + (hd - nk) * 0.35, 0.058, 0.05);
+  float hd0 = E(p, hd + hu * 0.01 - hf * 0.01, hl, hu, hf, vec3(0.077, 0.1, 0.094));
+  hd0 = smin(hd0, E(p, hd - hu * 0.048 + hf * 0.03, hl, hu, hf, vec3(0.06, 0.058, 0.064)), 0.04); // jaw and chin
+  hd0 = smin(hd0, length(p - (hd + hf * 0.092 - hu * 0.018)) - 0.016, 0.02); // nose
+  hd0 = smin(hd0, min(E(p, hd + hl * 0.076 - hf * 0.006, hl, hu, hf, vec3(0.013, 0.028, 0.02)), E(p, hd - hl * 0.076 - hf * 0.006, hl, hu, hf, vec3(0.013, 0.028, 0.02))), 0.012); // ears
+  ar = smin(ar, smin(n, hd0, 0.04), 0.001);
+  d = U(d, vec2(ar, 1.0), 0.025);
   // shoes, flat on the floor
-  vec3 heL = aL - vec3(0.0, 0.035, 0.0) - normalize(vec3(tL.x - aL.x, 0.0, tL.z - aL.z)) * 0.04;
-  vec3 heR = aR - vec3(0.0, 0.035, 0.0) - normalize(vec3(tR.x - aR.x, 0.0, tR.z - aR.z)) * 0.04;
-  float s = min(sdRC(p, heL, tL + vec3(0.0, 0.01, 0.0), 0.045, 0.036), sdRC(p, heR, tR + vec3(0.0, 0.01, 0.0), 0.045, 0.036));
+  vec3 heL = aL - vec3(0.0, 0.035, 0.0) - normalize(vec3(tL.x - aL.x, 0.0, tL.z - aL.z)) * 0.045;
+  vec3 heR = aR - vec3(0.0, 0.035, 0.0) - normalize(vec3(tR.x - aR.x, 0.0, tR.z - aR.z)) * 0.045;
+  float s = min(sdRC(p, heL, tL + vec3(0.0, 0.008, 0.0), 0.046, 0.038), sdRC(p, heR, tR + vec3(0.0, 0.008, 0.0), 0.046, 0.038));
   s = max(s, -p.y + min(min(heL.y, heR.y), 0.0) - 0.005);
   d = U(d, vec2(s, 4.0), 0.015);
-  // forearms and hands
-  float f = smin(sdRC(p, elL, hL, 0.042, 0.031), sdRC(p, elR, hR, 0.042, 0.031), 0.001);
-  vec3 dl = normalize(hL - elL), dr = normalize(hR - elR);
-  float hn = length(p - (hR + dr * 0.035)) - 0.04;
-  f = smin(f, hn, 0.03);
-  // neck and head (the face looks at the ball, between where the hips and the chest point)
-  vec3 hf = normalize(fwH * 0.6 + fw * 0.4);
-  float n = sdRC(p, shC + sp * 0.01, nk + (hd - nk) * 0.5, 0.055, 0.047);
-  float hd0 = length(p - hd) - 0.094;
-  hd0 = smin(hd0, length(p - (hd - sp * 0.055 + hf * 0.025)) - 0.066, 0.05);   // jaw
-  hd0 = smin(hd0, length(p - (hd + hf * 0.093 - sp * 0.012)) - 0.017, 0.02);   // nose
-  hd0 = smin(hd0, min(length(p - (hd + cross(sp, hf) * 0.09)), length(p - (hd - cross(sp, hf) * 0.09))) - 0.022, 0.02); // ears
-  f = smin(f, smin(n, hd0, 0.04), 0.001);
-  d = U(d, vec2(f, 1.0), 0.03);
   // glove on the lead hand
-  d = U(d, vec2(length(p - (hL + dl * 0.035)) - 0.043, 6.0), 0.025);
+  d = U(d, vec2(sdRC(p, hL - dl * 0.01, hL + dl * 0.06, 0.034, 0.03), 6.0), 0.02);
   // cap: a dome over the top of the head and a brim at the front
-  vec3 q = p - hd;
-  float cap = max(length(q - sp * 0.012) - 0.103, -dot(q, sp) + 0.015);
-  vec3 bc = hd + sp * 0.022 + hf * 0.1;
-  float brim = max(abs(dot(p - bc, sp)) - 0.006, length((p - bc) - sp * dot(p - bc, sp)) - 0.07);
+  float cap = max(E(p, hd + hu * 0.022 - hf * 0.008, hl, hu, hf, vec3(0.085, 0.1, 0.1)), -dot(p - hd, hu) + 0.022);
+  vec3 bc = hd + hu * 0.03 + hf * 0.1;
+  float brim = max(abs(dot(p - bc, hu)) - 0.006, length((p - bc) - hu * dot(p - bc, hu)) - 0.068);
   d = U(d, vec2(min(cap, brim), 5.0), 0.004);
   if (uClub > 0.5) {
     vec3 ch = J[18], ct = J[19];
@@ -88,8 +103,8 @@ vec2 map(vec3 p) {
 }
 vec3 nrm(vec3 p) { vec2 e = vec2(0.0008, -0.0008);
   return normalize(e.xyy * map(p + e.xyy).x + e.yyx * map(p + e.yyx).x + e.yxy * map(p + e.yxy).x + e.xxx * map(p + e.xxx).x); }
-float shadow(vec3 ro, vec3 rd) { float r = 1.0, t = 0.02;
-  for (int i = 0; i < 28; i++) { float h = map(ro + rd * t).x; r = min(r, 9.0 * h / t); t += clamp(h, 0.012, 0.18); if (r < 0.003 || t > 2.6) break; }
+float shadow(vec3 ro, vec3 rd, float k) { float r = 1.0, t = 0.02;
+  for (int i = 0; i < 28; i++) { float h = map(ro + rd * t).x; r = min(r, k * h / t); t += clamp(h, 0.012, 0.18); if (r < 0.003 || t > 2.6) break; }
   return clamp(r, 0.0, 1.0); }
 float ao(vec3 p, vec3 n) { float a = 0.0, w = 1.0;
   for (int i = 1; i <= 4; i++) { float h = 0.025 * float(i); a += w * (h - map(p + n * h).x); w *= 0.6; }
@@ -115,11 +130,12 @@ void main() {
   }
   if (hit > 0.0) {
     vec3 p = ro + rd * hit, n = nrm(p);
-    vec3 alb = mat < 1.5 ? vec3(0.70, 0.48, 0.36) : mat < 2.5 ? uShirt : mat < 3.5 ? uPants : mat < 4.5 ? vec3(0.92) : mat < 5.5 ? uCap : mat < 6.5 ? vec3(0.95) : mat < 7.5 ? vec3(0.62, 0.64, 0.67) : vec3(0.12, 0.13, 0.15);
-    float dif = clamp((dot(n, L) + 0.2) / 1.2, 0.0, 1.0), sha = dif > 0.0 ? shadow(p + n * 0.004, L) : 0.0, occ = ao(p, n);
+    vec3 alb = mat < 1.5 ? vec3(0.70, 0.48, 0.36) : mat < 2.5 ? uShirt : mat < 3.5 ? uPants : mat < 4.5 ? vec3(0.92) : mat < 5.5 ? uCap : mat < 6.5 ? vec3(0.95) : mat < 7.5 ? vec3(0.62, 0.64, 0.67) : mat < 8.5 ? vec3(0.12, 0.13, 0.15) : vec3(0.08, 0.065, 0.055);
+    float dif = clamp((dot(n, L) + 0.2) / 1.2, 0.0, 1.0), sha = dif > 0.0 ? shadow(p + n * 0.004, L, 9.0) : 0.0, occ = ao(p, n);
     float sky = 0.55 + 0.45 * n.y, bounce = clamp(-n.y, 0.0, 1.0);
     float rim = pow(clamp(1.0 + dot(n, rd), 0.0, 1.0), 3.0);
-    float spw = mat > 6.5 ? 60.0 : mat < 1.5 ? 18.0 : 10.0, spk = mat > 6.5 ? 0.6 : mat < 1.5 ? 0.12 : 0.05;
+    bool metal = mat > 6.5 && mat < 8.5;
+    float spw = metal ? 60.0 : mat < 1.5 ? 18.0 : 10.0, spk = metal ? 0.6 : mat < 1.5 ? 0.12 : 0.05;
     float spec = pow(clamp(dot(reflect(rd, n), L), 0.0, 1.0), spw) * spk * sha;
     vec3 col = alb * (vec3(1.05, 1.0, 0.94) * dif * (0.35 + 0.65 * sha) + vec3(0.36, 0.38, 0.42) * sky * occ + vec3(0.16, 0.12, 0.08) * bounce * occ);
     col += vec3(1.0, 0.97, 0.9) * rim * 0.22 * occ + spec;
@@ -129,11 +145,14 @@ void main() {
     float a = 0.0;
     if (tFloor < 1e8) {
       vec3 p = ro + rd * tFloor;
-      float near = length(p.xz - J[0].xz);
+      vec2 ft = (J[12].xz + J[13].xz) * 0.5;
+      float near = length(p.xz - ft);
       if (near < 1.4) {
-        float s = shadow(p + vec3(0.0, 0.002, 0.0), normalize(vec3(0.15, 1.0, 0.25)));
-        float c = 1.0 - s, contact = 1.0 - clamp(near / 1.4, 0.0, 1.0);
-        a = c * 0.42 * contact;
+        float s = shadow(p + vec3(0.0, 0.002, 0.0), normalize(vec3(-uF.x * 0.5 + uR.x * 0.2, 1.0, -uF.z * 0.5 + uR.z * 0.2)), 2.5);
+        float c = 1.0 - s, contact = 1.0 - smoothstep(0.15, 0.95, near);
+        a = c * 0.34 * contact;
+        float edge = min(min(vx - uVB.x, uVB.x + uVB.z - vx), min(vy - uVB.y, uVB.y + uVB.w - vy) * 3.0);
+        a *= smoothstep(0.0, 40.0, edge); // no hard cut where this figure's area ends
       }
     }
     o = vec4(vec3(0.25, 0.19, 0.12) * a, a);

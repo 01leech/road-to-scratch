@@ -128,7 +128,7 @@ function mount3D(pane, ctx, sw, fps) {
   return {
     svg,
     draw(i, yaw) {
-      const cam = A.orbitCam(yaw, [300, 752], 230);
+      const cam = A.orbitCam(yaw, [300, 765], 255);
       const c = [(B0.ankL[0] + B0.ankR[0]) / 2, 0, (B0.ankL[2] + B0.ankR[2]) / 2 + 0.15];
       const tl0 = cam.proj([ball[0] - 0.6, 0, ball[2]]), tl1 = cam.proj([ball[0] + 2.2, 0, ball[2]]), bp = cam.proj(ball);
       floor.innerHTML = `<path d="${ring(cam, c, 0.55)}" fill="rgba(70,50,20,.05)" stroke="rgba(70,50,20,.16)" stroke-width="1.5"/><path d="${ring(cam, c, 1.05)}" fill="none" stroke="rgba(70,50,20,.10)" stroke-width="1.5"/>`

@@ -10,7 +10,7 @@ import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-j';
+export const VERSION = '2026.12.14-k';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
