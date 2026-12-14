@@ -13,12 +13,12 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - No build step and no dependencies at runtime. Serve the folder statically (`python3 -m http.server`).
 
 ## Rules
-- Everything stays on the user's device. No analytics, no uploads, no third-party requests at runtime.
+- Everything stays on the user's device. No analytics, no uploads, no third-party requests at runtime. One exception, opt-in: "Sync from your data repo" (`js/sync.js`) reads one shot file from the owner's private GitHub repo via api.github.com with a read-only fine-grained token the user pastes in. The token lives only in IndexedDB (kv `sync`), never in backups, and nothing is ever sent to GitHub but that read.
 - Arccos has no public API: never scrape it or use private endpoints. Stats are entered by the user.
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`, repo sync with `node test/sync.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 

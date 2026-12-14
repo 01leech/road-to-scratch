@@ -3,6 +3,7 @@ import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsi
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
+import * as repoSync from './sync.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
 import * as shot from './shot.js';
@@ -12,7 +13,7 @@ import { gameVerdict } from './verdict.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-n';
+export const VERSION = '2026.12.14-o';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -25,6 +26,7 @@ let settings = { handed: 'right', quality: 'full', saveVideo: true, view: 'auto'
 let stats = {}, clubs = DEFAULT_CLUBS.map(c => ({ ...c }));
 let sessions = [];
 let rangeSessions = [];
+let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
 // What the progress card shows, kept here so it comes back if you leave the Analyze screen and return.
@@ -37,6 +39,7 @@ async function boot() {
     clubs = (await store.get('kv', 'clubs')) || clubs;
     sessions = (await store.all('sessions')).sort((a, b) => b.date - a.date);
     rangeSessions = (await store.get('kv', 'range')) || [];
+    syncCfg = (await store.get('kv', 'sync')) || null;
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
   // start swing animations whenever a screen adds them (they only run while on screen)
   new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
@@ -571,10 +574,43 @@ function renderPlan() {
 }
 
 // ---------------- Practice (launch-monitor shots by club) ----------------
+// Pull the shot file from the data repo and merge it (shots already saved are skipped). Returns the merge result or { error }.
+let syncing = null;
+async function syncNow() {
+  if (!syncCfg || !syncCfg.token) return { error: 'Sync is not set up.' };
+  if (syncing) return syncing;
+  syncing = (async () => {
+    syncCfg.tried = Date.now();
+    const r = await repoSync.fetchShots(syncCfg);
+    if (r.error) { syncCfg.error = r.error; await saveKV('sync', syncCfg); return r; }
+    const p = parseShots(r.text);
+    if (p.error || !p.shots.length) { syncCfg.error = 'The file in your repo has no shots this app can read.'; await saveKV('sync', syncCfg); return { error: syncCfg.error }; }
+    const m = imp.mergeRange(rangeSessions, p.shots, { name: 'RangeX', uid });
+    if (m.added || m.updated) { rangeSessions = m.sessions; await saveKV('range', rangeSessions); }
+    Object.assign(syncCfg, { last: Date.now(), error: '' }); await saveKV('sync', syncCfg);
+    return m;
+  })();
+  try { return await syncing; } finally { syncing = null; }
+}
+const syncMsg = m => m.error ? m.error : m.added ? `Synced: ${m.added} new shot${m.added > 1 ? 's' : ''}` : 'Synced: no new shots';
+function syncLine() {
+  if (!syncCfg || !syncCfg.token) return `<p class="small"><a href="#data">Sync shots from your data repo</a></p>`;
+  return `<p class="small syncl"><button class="btn small" id="syncBtn">Sync now</button> <span class="muted">${syncCfg.error ? `<span class="bad">${esc(syncCfg.error)}</span>` : syncCfg.last ? `<span>Last synced</span> <span>${esc(new Date(syncCfg.last).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</span></p>`;
+}
+function wireSync(after) {
+  $('#syncBtn')?.addEventListener('click', async () => {
+    const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
+    const m = await syncNow(); toast(syncMsg(m)); after();
+  });
+}
+
 let practiceView = { last: 5, club: null };
-function renderPractice() {
+function renderPractice(fromSync) {
+  // opening the tab syncs quietly when sync is set up and the last sync is over 10 minutes old
+  if (!fromSync && syncCfg?.token && !(Date.now() - (syncCfg.tried || 0) < 600000)) syncNow().then(m => { if (location.hash === '#practice') { if (m.added) toast(syncMsg(m)); renderPractice(true); } });
   if (!rangeSessions.some(r => r.shots && r.shots.length)) {
-    view.innerHTML = `<h1>Practice</h1><div class="card empty"><h2>No practice shots yet</h2><p class="muted">Add your RangeX (or other launch-monitor) shots and this page shows, club by club, where they land, how you strike it, your face and path, and what to work on.</p><a class="btn primary" href="#data">Import practice data</a></div>`;
+    view.innerHTML = `<h1>Practice</h1><div class="card empty"><h2>No practice shots yet</h2><p class="muted">Add your RangeX (or other launch-monitor) shots and this page shows, club by club, where they land, how you strike it, your face and path, and what to work on.</p><a class="btn primary" href="#data">Import practice data</a>${syncLine()}</div>`;
+    wireSync(() => renderPractice(true));
     return;
   }
   const all = practiceReport(rangeSessions, settings.handed);
@@ -589,6 +625,7 @@ function renderPractice() {
   const flip = settings.handed === 'left' ? -1 : 1, T = TARGETS[c.kind] || {};
   view.innerHTML = `<h1>Practice</h1>
   <p class="muted"><span>${rep.total} shots from ${rep.sessions} session${rep.sessions === 1 ? '' : 's'}</span>${rep.lastDate ? ` · <span>Latest session</span> <span>${fmtDate(rep.lastDate)}</span>` : ''}<br><span class="small">Distances in yards, speeds in mph.</span></p>
+  ${syncLine()}
   ${lastOpts.length > 1 ? `<div class="seg" id="prLast" style="margin-bottom:12px">${lastOpts.map(([n, l]) => `<button data-n="${n}" class="${n === practiceView.last ? 'on' : ''}" aria-pressed="${n === practiceView.last}">${l}</button>`).join('')}</div>` : ''}
   <section class="card"><h3>Your clubs</h3>${charts.gapping(rep.clubs)}
     <p class="muted small">Bar = average carry, whisker = ± one standard deviation, orange tick = total with roll.</p>
@@ -622,6 +659,7 @@ function renderPractice() {
   </section>
   <div class="row" style="gap:8px"><a class="btn small" href="#plan">See your overall verdict</a><a class="btn small" href="#data">Add practice shots</a></div>`;
   $('#prLast')?.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.last = +b.dataset.n; renderPractice(); });
+  wireSync(() => renderPractice(true));
   $('#prClub').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.club = b.dataset.c; renderPractice(); });
 }
 
@@ -750,6 +788,27 @@ function renderData() {
     <div id="rgOut"></div>
   </section>
 
+  <section class="card" id="syncCard"><h2>Sync from your data repo</h2>
+    <p class="muted">Pull the shots your RangeX analyst saves in your private GitHub repo straight into the Practice tab. The app reads that one file with a read-only key you make. The key stays on this phone and is not included in backups.</p>
+    ${syncCfg && syncCfg.token ? `<p><b>${esc(syncCfg.repo)}</b> <span class="muted small">${esc(syncCfg.path)}</span></p>${syncLine()}
+      <p class="muted small">The Practice tab syncs by itself when you open it (at most every 10 minutes). Shots you delete here come back on the next sync unless they are also removed from the file in your repo.</p>
+      <div class="row"><button class="btn small" id="syncEdit">Change settings</button> <button class="btn small danger" id="syncOff">Disconnect</button></div>` : ''}
+    <div id="syncForm" ${syncCfg && syncCfg.token ? 'hidden' : ''}>
+      <div class="opts"><label class="f">Repo<input id="syRepo" placeholder="owner/name" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.repo || '')}"></label>
+      <label class="f">File<input id="syPath" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.path || repoSync.DEFAULT_PATH)}"></label>
+      <label class="f">Access token<input id="syTok" type="password" autocomplete="off" placeholder="github_pat_…"></label></div>
+      <div class="row"><button class="btn primary" id="syGo">Connect and sync</button></div>
+      <div id="syOut"></div>
+      <details><summary>How to make the access token (2 minutes)</summary><ol>
+        <li>On github.com, open Settings, then Developer settings, Personal access tokens, Fine-grained tokens, and Generate new token.</li>
+        <li>Name it Swing Lab and pick an expiry, for example one year.</li>
+        <li>Under Repository access choose Only select repositories, and pick your data repo.</li>
+        <li>Under Permissions, Repository permissions, set Contents to Read-only. Leave everything else at No access.</li>
+        <li>Generate the token, copy it (it starts with github_pat_) and paste it above.</li>
+      </ol><p class="muted small">The token can only read that one repo. If you lose your phone, delete the token on GitHub.</p></details>
+    </div>
+  </section>
+
   <section class="card"><h2>3. Practice swing videos</h2>
     <p>Save the swing videos from RangeX (or your camera roll) to your phone, then analyse them on the Analyze tab. Set the camera angle if the app can't tell, and analyse videos from one session together.</p>
     <a class="btn" href="#analyze">Go to Analyze</a>
@@ -807,6 +866,24 @@ function renderData() {
       $('#rgName').value = keep.name; $('#rgClub').value = keep.club; // ready for the next shot
       $('#rgText')?.scrollIntoView({ block: 'center' });
     });
+  });
+  wireSync(() => renderData());
+  $('#syncEdit')?.addEventListener('click', () => { $('#syncForm').hidden = false; $('#syTok').focus(); });
+  $('#syncOff')?.addEventListener('click', async () => {
+    const b = $('#syncOff');
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to disconnect'; return; }
+    syncCfg = null; await store.del('kv', 'sync').catch(() => {}); toast('Disconnected. The token was removed from this phone.'); renderData();
+  });
+  $('#syGo').addEventListener('click', async () => {
+    const repo = repoSync.cleanRepo($('#syRepo').value), path = repoSync.cleanPath($('#syPath').value), token = $('#syTok').value.trim() || syncCfg?.token || '';
+    if (!repo) { $('#syOut').innerHTML = '<p class="qfb bad">Enter the repo as owner/name, for example yourname/golf-data.</p>'; return; }
+    if (!token) { $('#syOut').innerHTML = '<p class="qfb bad">Paste your GitHub access token first.</p>'; return; }
+    const b = $('#syGo'); b.disabled = true; b.textContent = 'Syncing…';
+    const prev = syncCfg;
+    syncCfg = { repo, path, token };
+    const m = await syncNow();
+    if (m.error) { syncCfg = prev; b.disabled = false; b.textContent = 'Connect and sync'; $('#syOut').innerHTML = `<p class="qfb bad">${esc(m.error)}</p>`; if (prev) await saveKV('sync', prev); else await store.del('kv', 'sync').catch(() => {}); return; }
+    toast(syncMsg(m)); renderData();
   });
   view.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
     if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap to confirm'; return; }
