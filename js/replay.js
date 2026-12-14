@@ -124,6 +124,22 @@ function draw3D(g, w, W, H, yaw, color) {
   g.globalAlpha = 1; const hd = P(0); g.fillStyle = color; g.beginPath(); g.arc(hd[0], hd[1], S * 0.06, 0, 7); g.fill();
 }
 
+// A body-shaped mask from the joints (for videos without a stored outline, e.g. analysed on iPhone): rounded limbs,
+// torso and head sized from the torso length. Drawn opaque on g (an empty canvas) in studio coordinates (x*s + ox);
+// apply it to the picture in one destination-in draw.
+const MASK_LIMBS = [[11, 13, 0.24], [13, 15, 0.2], [12, 14, 0.24], [14, 16, 0.2], [15, 19, 0.16], [16, 20, 0.16],
+  [23, 25, 0.38], [25, 27, 0.28], [24, 26, 0.38], [26, 28, 0.28], [27, 31, 0.2], [28, 32, 0.2], [29, 31, 0.2], [30, 32, 0.2]];
+export function bodyMask(g, f, s, ox, oy) {
+  const L = torso(f), P = k => [ox + X(f, k) * s, oy + Y(f, k) * s], ok = k => f.p[k * 3 + 2] >= 0.2;
+  g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round';
+  for (const [a, b, w] of MASK_LIMBS) { if (!ok(a) || !ok(b)) continue; const p = P(a), q = P(b); g.lineWidth = w * L * s; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke(); }
+  const t = [P(11), P(12), P(24), P(23)]; g.lineWidth = 0.3 * L * s; g.beginPath(); t.forEach((p, k) => k ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); g.fill(); g.stroke();
+  const sh = [(t[0][0] + t[1][0]) / 2, (t[0][1] + t[1][1]) / 2], ears = ok(7) && ok(8) ? [(X(f, 7) + X(f, 8)) / 2 * s + ox, (Y(f, 7) + Y(f, 8)) / 2 * s + oy] : P(0);
+  const hd = [(ears[0] * 2 + P(0)[0]) / 3, (ears[1] * 2 + P(0)[1]) / 3];
+  g.lineWidth = 0.26 * L * s; g.beginPath(); g.moveTo(sh[0], sh[1]); g.lineTo(hd[0], hd[1]); g.stroke(); // neck
+  g.beginPath(); g.arc(hd[0], hd[1], 0.31 * L * s, 0, 7); g.fill();
+}
+
 // ---------- the component ----------
 // ctx: { v (video element, already has its src), frames, world (array|null), masks ({w,h,rle}|null), sw, clip, view,
 //        handed, faults, FAULTS, esc, onFrame(g, t, scale) (extra drawing in video pixels × scale, e.g. the tracer; drawn on the video and on the scan), drawSkeleton, drawPath, maskImage }
@@ -254,12 +270,17 @@ export function mountReplay(root, ctx) {
       const gy = H * 0.84; for (let y = gy; y < H; y += 10 * d2) { sg.beginPath(); sg.moveTo(0, y); sg.lineTo(W, y); sg.stroke(); }
       for (let x = 0; x < W; x += 18 * d2) { sg.beginPath(); sg.moveTo(x, gy); sg.lineTo(W / 2 + (x - W / 2) * 1.6, H); sg.stroke(); }
       const m = hasMask && ctx.masks.rle[i];
-      if (m && v.readyState >= 2) {
-        if (maskIdx !== i) { maskC.width = ctx.masks.w; maskC.height = ctx.masks.h; mg.putImageData(ctx.maskImage(m, ctx.masks.w, ctx.masks.h), 0, 0); maskIdx = i; }
+      if ((m || f) && v.readyState >= 2) {
         cutC.width = W; cutC.height = H;
         cg.drawImage(v, ox, oy, clip.w * s, clip.h * s);
-        cg.globalCompositeOperation = 'destination-in'; cg.filter = 'blur(1px)';
-        cg.drawImage(maskC, ox, oy, clip.w * s, clip.h * s);
+        cg.globalCompositeOperation = 'destination-in';
+        if (m) { // stored outline from segmentation
+          if (maskIdx !== i) { maskC.width = ctx.masks.w; maskC.height = ctx.masks.h; mg.putImageData(ctx.maskImage(m, ctx.masks.w, ctx.masks.h), 0, 0); maskIdx = i; }
+          cg.filter = 'blur(1px)'; cg.drawImage(maskC, ox, oy, clip.w * s, clip.h * s);
+        } else { // outline drawn from the tracked joints, on its own canvas, then applied once
+          maskC.width = W; maskC.height = H; maskIdx = -1; bodyMask(mg, f, s, ox, oy);
+          cg.filter = `blur(${2 * d2}px)`; cg.drawImage(maskC, 0, 0);
+        }
         cg.filter = 'none'; cg.globalCompositeOperation = 'source-atop';
         cg.strokeStyle = 'rgba(255,255,255,.22)'; cg.lineWidth = 1; // scan mesh
         for (let y = 0; y < H; y += 6 * d2) { cg.beginPath(); cg.moveTo(0, y); cg.lineTo(W, y); cg.stroke(); }

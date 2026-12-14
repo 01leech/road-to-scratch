@@ -547,6 +547,8 @@ export default {
 "Open-book T-spine stretch": "오픈북 흉추 스트레칭",
 "Opening the video…": "영상 여는 중…",
 "Or load a CSV file": "또는 CSV 파일 불러오기",
+"Outlining your swing for the replay: {n} of {n}": "리플레이용 스윙 윤곽 만드는 중: {2}개 중 {1}",
+"Outlining your swing for the replay…": "리플레이용 스윙 윤곽을 만드는 중…",
 "Over the top (out-to-in path)": "오버 더 톱 (아웃-인 경로)",
 "Over the trees at A to shorten the hole": "A 위로 나무를 넘겨 홀을 짧게",
 "Overdoing \"drop it in the slot\" feels.": "\"슬롯에 떨어뜨리기\" 느낌을 과하게 함.",

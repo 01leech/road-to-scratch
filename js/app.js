@@ -10,7 +10,7 @@ import * as tracer from './tracer.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-g';
+export const VERSION = '2026.12.14-h';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -172,7 +172,7 @@ async function run(files) {
     if (!live()) return clearInterval(job.watch);
     if (Date.now() - job.last > 60000 && !/still working/.test(job.text)) { job.text += ' (still working: if nothing changes, press Cancel and try a shorter clip)'; job.showDiag = true; paintJob(); }
   }, 5000);
-  const { openVideo, closeVideo, trackVideo, grabFrame, seek } = await import('./pose.js');
+  const { openVideo, closeVideo, trackVideo, trackOutlines, grabFrame, seek } = await import('./pose.js');
   const id = uid();
   const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club: settings.club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
@@ -218,9 +218,15 @@ async function run(files) {
       if (tr.world && tr.world.some(Boolean)) { // full 3D joints for the rotatable view
         const wa = new Float32Array(tr.world.length * 99).fill(NaN); tr.world.forEach((w, i) => { if (w) wa.set(w, i * 99); }); rec.world = wa;
       }
-      if (tr.masks && tr.masks.rle && res.swings.length) { // body outline only inside swings, to keep storage small
-        const keep = tr.masks.rle.map((m, i) => m && res.swings.some(w => i >= w.start && i <= w.end) ? m : null);
-        if (keep.some(Boolean)) rec.masks = { w: tr.masks.w, h: tr.masks.h, rle: keep };
+      if (res.swings.length) { // the golfer's outline for the cut-out replay, only inside swings; optional
+        let ol = tr.masks || null;
+        if (!ol && !window.__fakeTrack) {
+          status('Outlining your swing for the replay…');
+          ol = await trackOutlines(v, tr.fps, res.swings.map(w => [w.start, w.end]), { quality: settings.quality, onProgress: status, signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; return null; });
+          if (!live()) { closeVideo(v); return; }
+        }
+        const keep = ol && ol.rle.map((m, i) => m && res.swings.some(w => i >= w.start && i <= w.end) ? m : null);
+        if (keep && keep.some(Boolean)) rec.masks = { w: ol.w, h: ol.h, rle: keep };
       }
       await store.put('poses', rec, key);
       if (settings.saveVideo) await store.put('videos', files[ci], key).catch(() => toast('Not enough space to keep the video.'));

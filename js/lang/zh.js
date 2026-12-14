@@ -547,6 +547,8 @@ export default {
 "Open-book T-spine stretch": "开书式胸椎伸展",
 "Opening the video…": "正在打开视频…",
 "Or load a CSV file": "或载入 CSV 文件",
+"Outlining your swing for the replay: {n} of {n}": "正在为回放勾勒挥杆轮廓：第 {1} / {2} 帧",
+"Outlining your swing for the replay…": "正在为回放勾勒挥杆轮廓…",
 "Over the top (out-to-in path)": "过顶（由外向内路径）",
 "Over the trees at A to shorten the hole": "从 A 越过树木缩短球洞",
 "Overdoing \"drop it in the slot\" feels.": "“把球杆落进槽里”的感觉做过头了。",

@@ -16,11 +16,7 @@ export async function loadModel(quality = 'full', onStatus = () => {}, delegate 
   onStatus(quality === 'heavy' ? 'Loading the high-accuracy pose model (30 MB the first time)…' : 'Loading the pose model (9 MB the first time)…');
   const fileset = await FilesetResolver.forVisionTasks(new URL('../lib/wasm', import.meta.url).href);
   const modelAssetPath = new URL(`../models/pose_landmarker_${quality}.task`, import.meta.url).href;
-  const make = d => PoseLandmarker.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath, delegate: d }, runningMode: 'VIDEO', numPoses: 1,
-    minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-    outputSegmentationMasks: true, // the golfer's outline, for the cut-out view in the replay
-  });
+  const make = d => makeLandmarker(fileset, modelAssetPath, d, false);
   if (landmarker) { try { landmarker.close(); } catch {} landmarker = null; }
   // Some devices never finish setting up the GPU path: fall back to the CPU instead of waiting forever.
   if (delegate === 'GPU') {
@@ -35,6 +31,15 @@ export async function loadModel(quality = 'full', onStatus = () => {}, delegate 
   loadedModel = quality + delegate;
   return landmarker;
 }
+
+// Outlines (segmentation masks) are not made while tracking: on iPhone the CPU model can run out of memory
+// over a long clip. trackOutlines makes them afterwards, only for the swing frames, in its own instance.
+const makeLandmarker = (fileset, modelAssetPath, delegate, seg) => PoseLandmarker.createFromOptions(fileset, {
+  baseOptions: { modelAssetPath, delegate }, runningMode: 'VIDEO', numPoses: 1,
+  minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+  outputSegmentationMasks: seg,
+});
+function forgetModel() { if (landmarker) { try { landmarker.close(); } catch {} } landmarker = null; loadedModel = null; }
 
 // iPhone Safari only decodes video that is in the page, so the element is attached (invisibly) while it is used.
 export function openVideo(file) {
@@ -109,19 +114,27 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
   const g = c.getContext('2d', { willReadFrequently: true });
   const n = Math.floor(v.duration * fps);
   const frames = new Array(n).fill(null);
-  const world = new Array(n).fill(null), masks = new Array(n).fill(null); // full 3D skeleton and outline per frame
-  const MW = Math.min(120, W), MH = Math.round(H * MW / W);
+  const world = new Array(n).fill(null); // full 3D skeleton per frame
   const W0 = [11, 12, 23, 24];
   const t0 = performance.now();
   diag.step = 'tracking'; diag.frames = n; diag.fps = fps; diag.seekTimeouts = 0;
-  let found = 0, tsOff = 0;
+  let found = 0, tsOff = 0, restarted = false;
   for (let i = 0; i < n; i++) {
     if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
     if (!(await seek(v, Math.min(v.duration - 0.001, (i + 0.5) / fps)))) diag.seekTimeouts++;
     g.drawImage(v, 0, 0, W, H);
     let r;
     try { r = lm.detectForVideo(c, tsOff + Math.round((i + 1) * 1000 / fps)); }
-    catch (e) { diag.detectError = String(e.message || e); if (diag.delegate === 'CPU') throw e; r = {}; }
+    catch (e) {
+      diag.detectError = String(e.message || e);
+      if (diag.delegate === 'CPU') {
+        // the model crashed (e.g. out of memory): start a fresh one once and carry on from this frame
+        if (restarted) throw e;
+        restarted = true; diag.restarted = i; forgetModel();
+        lm = await loadModel(quality, onProgress, 'CPU'); diag.step = 'tracking'; tsOff = 0; i--; continue;
+      }
+      r = {};
+    }
     // Nothing found in the first 20 frames on the GPU: try again on the CPU before giving up.
     if (r.landmarks && r.landmarks[0]) found++;
     if (i === 19 && !found && diag.delegate === 'GPU') {
@@ -141,16 +154,52 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
       frames[i] = { p, w };
       if (r.worldLandmarks && r.worldLandmarks[0]) { const a = new Float32Array(99); r.worldLandmarks[0].forEach((q, k) => { a[k * 3] = q.x; a[k * 3 + 1] = q.y; a[k * 3 + 2] = q.z; }); world[i] = a; }
     }
-    if (r.segmentationMasks && r.segmentationMasks[0]) {
-      try { if (frames[i]) masks[i] = maskRLE(r.segmentationMasks[0], MW, MH); } catch {}
-      r.segmentationMasks.forEach(m => { try { m.close(); } catch {} });
-    }
     if (i % 5 === 0) {
       const el = (performance.now() - t0) / 1000, left = el / (i + 1) * (n - i - 1);
       onProgress(`Tracking your body: frame ${i + 1} of ${n} · about ${Math.ceil(left)} s left`, (i + 1) / n);
     }
   }
-  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration, world, masks: { w: MW, h: MH, rle: masks } };
+  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration, world };
+}
+
+// The golfer's outline for the frames in ranges ([start, end] pairs), for the replay's cut-out view.
+// Runs in its own model instance, closed afterwards; any failure just means no outline (returns what it has).
+export async function trackOutlines(v, fps, ranges, { quality = 'full', onProgress = () => {}, signal } = {}) {
+  const n = Math.floor(v.duration * fps), idx = [];
+  for (const [a, b] of ranges) for (let i = Math.max(0, a); i <= Math.min(n - 1, b); i++) if (!idx.length || i > idx[idx.length - 1]) idx.push(i);
+  if (!idx.length) return null;
+  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+  const W = Math.round(v.videoWidth * scale), H = Math.round(v.videoHeight * scale);
+  const MW = Math.min(120, W), MH = Math.round(H * MW / W), rle = new Array(n).fill(null);
+  let lm = null;
+  // Segmentation on the CPU path hangs or aborts (seen on iPhone): there the replay draws the outline from the
+  // tracked joints instead.
+  const delegate = diag.delegate || (isIOS ? 'CPU' : 'GPU');
+  if (delegate !== 'GPU') { diag.outlineSkipped = delegate; return null; }
+  try {
+    diag.step = 'outline';
+    const fileset = await FilesetResolver.forVisionTasks(new URL('../lib/wasm', import.meta.url).href);
+    const modelAssetPath = new URL(`../models/pose_landmarker_${quality}.task`, import.meta.url).href;
+    lm = await withTimeout(makeLandmarker(fileset, modelAssetPath, 'GPU', true), 60000, 'outline model timed out');
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    for (let k = 0; k < idx.length; k++) {
+      if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      const i = idx[k];
+      await seek(v, Math.min(v.duration - 0.001, (i + 0.5) / fps));
+      g.drawImage(v, 0, 0, W, H);
+      const r = lm.detectForVideo(c, Math.round((i + 1) * 1000 / fps));
+      if (r.segmentationMasks && r.segmentationMasks[0]) {
+        try { rle[i] = maskRLE(r.segmentationMasks[0], MW, MH); } catch {}
+        r.segmentationMasks.forEach(m => { try { m.close(); } catch {} });
+      }
+      if (k % 5 === 0) onProgress(`Outlining your swing for the replay: ${k + 1} of ${idx.length}`, (k + 1) / idx.length);
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    diag.outlineError = String(e && e.message || e);
+  } finally { if (lm) { try { lm.close(); } catch {} } }
+  return rle.some(Boolean) ? { w: MW, h: MH, rle } : null;
 }
 
 // Shrink a segmentation mask to w x h and store it as run lengths of alternating outside/inside pixels.
