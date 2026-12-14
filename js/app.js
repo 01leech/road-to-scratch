@@ -4,6 +4,7 @@ import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
 import * as repoSync from './sync.js';
+import * as gdrive from './drive.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
 import * as shot from './shot.js';
@@ -13,7 +14,7 @@ import { gameVerdict } from './verdict.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-o';
+export const VERSION = '2026.12.14-p';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -26,6 +27,8 @@ let settings = { handed: 'right', quality: 'full', saveVideo: true, view: 'auto'
 let stats = {}, clubs = DEFAULT_CLUBS.map(c => ({ ...c }));
 let sessions = [];
 let rangeSessions = [];
+let driveCfg = null; // { clientId, folderId, folderName, token, exp, done:{fileId:{at,session,club}}, hidden:{fileId:1} }: Google Drive videos (token stays on this device, never in backups)
+const CLUB_LIST = ['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'];
 let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
@@ -40,7 +43,9 @@ async function boot() {
     sessions = (await store.all('sessions')).sort((a, b) => b.date - a.date);
     rangeSessions = (await store.get('kv', 'range')) || [];
     syncCfg = (await store.get('kv', 'sync')) || null;
+    driveCfg = (await store.get('kv', 'drive')) || null;
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
+  await driveReturn();
   // start swing animations whenever a screen adds them (they only run while on screen)
   new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
   window.addEventListener('hashchange', route);
@@ -63,6 +68,7 @@ async function boot() {
 const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
 
 function route() {
+  if (gdrive.readReturn(location.hash)) return driveReturn().then(route);
   const h = location.hash.slice(1) || 'analyze';
   const tab = h.startsWith('session-') ? 'progress' : h === 'data' ? 'course' : h;
   document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
@@ -92,7 +98,9 @@ function renderAnalyze() {
       <label class="btn primary">Record a swing<input id="cam" type="file" accept="video/*" capture="environment"></label>
       <label class="btn ghost">Choose videos<input id="pick" type="file" accept="video/*" multiple></label>
     </div>
+    ${driveReady() ? '' : '<p class="small"><a href="#data" id="drvSetupLink">Analyse videos straight from a Google Drive folder</a></p>'}
   </section>
+  ${driveReady() ? `<section class="card" id="drvCard"><h3>Google Drive · <span>${esc(driveCfg.folderName)}</span></h3><div id="drvList"></div></section>` : ''}
   <section class="card" id="job" hidden>
     <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
     <button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
@@ -101,7 +109,7 @@ function renderAnalyze() {
     <h3>Settings for this video</h3>
     <div class="opts">
       <label class="f">Camera angle<select id="o-view"><option value="auto">Detect automatically</option><option value="dtl">Down the line (behind)</option><option value="fo">Face on (in front)</option></select></label>
-      <label class="f">Club<select id="o-club">${['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'].map(c => `<option>${c}</option>`).join('')}</select></label>
+      <label class="f">Club<select id="o-club">${CLUB_LIST.map(c => `<option value="${c}">${c}</option>`).join('')}</select></label>
       <label class="f">Accuracy<select id="o-q"><option value="full">Standard (faster)</option><option value="heavy">High (slower, best for slow-motion)</option></select></label>
       <label class="f">You swing<select id="o-hand"><option value="right">Right-handed</option><option value="left">Left-handed</option></select></label>
     </div>
@@ -132,6 +140,7 @@ function renderAnalyze() {
     try { await navigator.clipboard.writeText(t); toast('Copied. Paste it to Claude.'); }
     catch { $('#jobS').textContent = t; toast('Select the text above and copy it.'); }
   });
+  if (driveReady()) drawDrive();
   if (busy) paintJob();
 }
 
@@ -159,11 +168,12 @@ function cancelRun() {
   paintJob();
 }
 
-async function run(files) {
-  if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return toast('An analysis is still running. Cancel it to start a new one.'); }
+async function run(files, opts = {}) {
+  const club = opts.club || settings.club;
+  if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); toast('An analysis is still running. Cancel it to start a new one.'); return 'busy'; }
   const me = busy = new AbortController();
   const live = () => busy === me; // false once cancelled
-  Object.assign(job, { title: files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing', text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false });
+  Object.assign(job, { title: opts.title || (files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing'), text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false });
   paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const setT = t => { if (!live()) return; job.title = t; paintJob(); };
   const doneUI = (diag = true) => { clearInterval(job.watch); job.showDiag = diag; const c = $('#cancel'); if (c) c.hidden = true; const d = $('#diagCopy'); if (d) d.hidden = !diag; };
@@ -180,17 +190,23 @@ async function run(files) {
   }, 5000);
   const { openVideo, closeVideo, trackVideo, trackOutlines, grabFrame, seek } = await import('./pose.js');
   const id = uid();
-  const session = { id, date: Date.now(), name: `${settings.club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club: settings.club,
+  const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
     store.persist();
     for (let ci = 0; ci < files.length; ci++) {
-      setT(files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing');
+      setT((opts.title ? opts.title + ' · ' : '') + (files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing'));
+      let file = files[ci];
+      if (file.load) { // a Google Drive video: download it first
+        status('Downloading from Google Drive…', 0);
+        file = await file.load(p => status('Downloading from Google Drive…', p), me.signal);
+        if (!live()) return 'cancelled';
+      }
       status('Opening the video…');
-      const v = await openVideo(files[ci]);
-      if (!live()) { closeVideo(v); return; }
+      const v = await openVideo(file);
+      if (!live()) { closeVideo(v); return 'cancelled'; }
       const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: me.signal });
-      if (!live()) { closeVideo(v); return; }
+      if (!live()) { closeVideo(v); return 'cancelled'; }
       const nDet = tr.frames.filter(Boolean).length;
       session.detected = Math.max(session.detected || 0, nDet / (tr.frames.length || 1));
       status('Finding swings and measuring…', 1);
@@ -198,12 +214,12 @@ async function run(files) {
       session.view ||= res.view;
       session.rejected.push(...(res.rejected || []).map(r => ({ ...r, clip: ci })));
       const key = `${id}:${ci}`;
-      liveClips.set(key, files[ci]);
-      session.clips.push({ key, name: files[ci].name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
+      liveClips.set(key, file);
+      session.clips.push({ key, name: file.name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
       if (res.swings.length) { // real shot or practice swing: impact sound and the ball leaving
         status('Checking which swings hit a ball…');
-        const aud = await shot.audioOf(files[ci]);
-        if (!live()) { closeVideo(v); return; }
+        const aud = await shot.audioOf(file);
+        if (!live()) { closeVideo(v); return 'cancelled'; }
         const hits = aud ? shot.transients(aud.x, aud.rate) : null;
         const balls = [];
         for (const sw of res.swings) balls.push(await shot.ballCheck(v, tr.frames, sw, tr.fps, seek).catch(() => ({ found: false, gone: null })));
@@ -233,38 +249,42 @@ async function run(files) {
         if (!ol && !window.__fakeTrack) {
           status('Outlining your swing for the replay…');
           ol = await trackOutlines(v, tr.fps, res.swings.map(w => [w.start, w.end]), { quality: settings.quality, onProgress: status, signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; return null; });
-          if (!live()) { closeVideo(v); return; }
+          if (!live()) { closeVideo(v); return 'cancelled'; }
         }
         const keep = ol && ol.rle.map((m, i) => m && res.swings.some(w => i >= w.start && i <= w.end) ? m : null);
         if (keep && keep.some(Boolean)) rec.masks = { w: ol.w, h: ol.h, rle: keep };
       }
       await store.put('poses', rec, key);
-      if (settings.saveVideo) await store.put('videos', files[ci], key).catch(() => toast('Not enough space to keep the video.'));
+      if (settings.saveVideo) await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
-      if (session.detected !== undefined && session.detected < 0.1) { status('No person was detected in this video. Make sure your whole body is visible, well lit, and not too small in the frame.', 0); setT('No golfer found'); doneUI(); busy = null; return; }
+      if (session.detected !== undefined && session.detected < 0.1) { status('No person was detected in this video. Make sure your whole body is visible, well lit, and not too small in the frame.', 0); setT('No golfer found'); doneUI(); busy = null; return 'empty'; }
       status('No full swings were found.' + (why.length ? ' Movements that looked like swings were skipped because: ' + why.join('; ') + '.' : '') + ' Check that your whole body is in frame and the camera is still. iPhone slow-motion clips should be exported at full frame rate (share the original, not a 30 fps copy).', 0);
       setT('No swings found'); doneUI();
       if (!$('#jobT')) toast('No swings found in that video.');
       busy = null;
-      return;
+      return 'empty';
     }
     // Session-level summary over all clips' swings
     rescore(session);
     await store.put('sessions', session);
     sessions.unshift(session);
     busy = null; doneUI(false);
+    if (opts.stay) return 'done:' + id;
     if (!location.hash || location.hash === '#analyze') location.hash = 'session-' + id;
     else toast('Analysis finished: open it from Progress.');
+    return 'done:' + id;
   } catch (e) {
-    if (!live()) return; // cancelled: the card already says so
+    if (!live()) return 'cancelled'; // cancelled: the card already says so
     console.error(e);
     if (e.name === 'AbortError') { status('Cancelled.', 0); setT('Cancelled'); }
     else { setT('Something went wrong'); status(e.message || String(e), 0); if (!$('#jobT')) toast('Analysis failed: ' + (e.message || e)); }
     busy = null;
     doneUI();
+    if (e.expired && driveCfg) { driveCfg.token = ''; saveKV('drive', driveCfg); }
+    return 'error';
   }
 }
 
@@ -604,6 +624,102 @@ function wireSync(after) {
   });
 }
 
+// ---------------- Google Drive videos ----------------
+const driveReady = () => !!(driveCfg && driveCfg.clientId && driveCfg.folderId);
+const driveTokenOk = () => !!(driveCfg && driveCfg.token && driveCfg.exp > Date.now());
+const driveRedirect = () => location.origin + location.pathname;
+async function driveSignIn(after) {
+  driveCfg.state = uid() + uid(); driveCfg.after = after;
+  await saveKV('drive', driveCfg);
+  location.assign(gdrive.authUrl({ clientId: driveCfg.clientId, redirect: driveRedirect(), state: driveCfg.state }));
+}
+// Google sends the user back to the app with the sign-in in the address; take it, then clean the address.
+async function driveReturn() {
+  const back = gdrive.readReturn(location.hash);
+  if (!back) return;
+  const after = driveCfg?.after || 'analyze';
+  history.replaceState(null, '', location.pathname + location.search + '#' + after);
+  if (!driveCfg || !back.state || back.state !== driveCfg.state) { toast('That Google sign-in did not come from this app. Try again.'); return; }
+  driveCfg.state = '';
+  if (back.error) { driveCfg.error = back.error; await saveKV('drive', driveCfg); return; }
+  Object.assign(driveCfg, { token: back.token, exp: back.exp, error: '' });
+  if (!driveCfg.folderId && driveCfg.folderInput) {
+    const f = await gdrive.findFolder(driveCfg.token, driveCfg.folderInput);
+    if (f.error) driveCfg.error = f.error;
+    else { Object.assign(driveCfg, { folderId: f.id, folderName: f.name }); toast(`Connected to ${f.name}`); }
+  }
+  await saveKV('drive', driveCfg);
+}
+const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+const fmtDur = ms => { const t = Math.round(ms / 1000); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+const drv = { files: null, all: false, club: {}, off: {} }; // the folder's list for this visit, choices per video
+async function drawDrive(refresh) {
+  const box = $('#drvList'); if (!box) return;
+  if (!driveTokenOk()) {
+    box.innerHTML = `${driveCfg.error ? `<p class="qfb bad">${esc(driveCfg.error)}</p>` : ''}<p class="muted small">Sign in to Google to see new videos in this folder (the sign-in lasts an hour).</p><button class="btn primary" id="drvSign">Sign in to Google</button>`;
+    $('#drvSign').addEventListener('click', () => driveSignIn('analyze'));
+    return;
+  }
+  if (!drv.files || refresh) {
+    box.innerHTML = '<p class="muted small">Looking for videos…</p>';
+    const r = await gdrive.listVideos(driveCfg.token, driveCfg.folderId);
+    if (r.error) {
+      if (r.expired) driveCfg.token = '';
+      driveCfg.error = r.error; await saveKV('drive', driveCfg);
+      drv.files = null; return drawDrive();
+    }
+    drv.files = r.files;
+    if (driveCfg.error) { driveCfg.error = ''; saveKV('drive', driveCfg); }
+    if (!$('#drvList')) return;
+  }
+  const seen = f => driveCfg.done?.[f.id] ? 'analysed' : driveCfg.hidden?.[f.id] ? 'hidden' : '';
+  const fresh = drv.files.filter(f => !seen(f)), shown = drv.all ? drv.files : fresh, old = drv.files.length - fresh.length;
+  const pick = f => drv.club[f.id] || driveCfg.done?.[f.id]?.club || settings.club;
+  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Pick the club for each video, untick any you want to skip, then analyse.' : 'No new videos.'}</p>
+    <div class="vlist">${shown.map(f => `<div class="vrow" data-id="${esc(f.id)}">
+      <label class="check"><input type="checkbox" data-on ${drv.off[f.id] || seen(f) ? '' : 'checked'}><span><b>${esc(f.name)}</b><br><span class="muted small">${f.created ? esc(new Date(f.created).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''}${f.ms ? ' · ' + fmtDur(f.ms) : ''}${f.size ? ' · ' + fmtSize(f.size) : ''}${seen(f) ? ` · <span class="tag">${seen(f) === 'analysed' ? 'Analysed' : 'Hidden'}</span>` : ''}</span></span></label>
+      <div class="vctl"><select data-club aria-label="Club">${CLUB_LIST.map(c => `<option value="${c}"${c === pick(f) ? ' selected' : ''}>${c}</option>`).join('')}</select>${seen(f) ? '' : '<button class="btn small ghost" data-hide>Hide</button>'}</div></div>`).join('')}</div>`
+    : `<p class="muted small">${drv.files.length ? 'No new videos. Save swing videos to this folder and check again.' : 'This folder has no videos yet. Save swing videos to it (from the Google Drive app: + then Upload) and check again.'}</p>`}
+    <div class="row">${shown.length ? '<button class="btn primary" id="drvGo"></button>' : ''}<button class="btn small" id="drvRe">Check again</button>${old ? `<button class="btn small ghost" id="drvAll">${drv.all ? 'Show only new videos' : `Show analysed and hidden (${old})`}</button>` : ''}</div>
+    <p class="muted small">Big slow-motion clips take a while to download on mobile data. Videos are only read from Drive: the analysis runs on this phone.</p>`;
+  const count = () => { const n = box.querySelectorAll('[data-on]:checked').length, b = $('#drvGo'); if (b) { b.textContent = n === 1 ? 'Analyse 1 video' : `Analyse ${n} videos`; b.disabled = !n; } };
+  count();
+  box.querySelectorAll('.vrow').forEach(row => {
+    const id = row.dataset.id;
+    row.querySelector('[data-on]').addEventListener('change', e => { drv.off[id] = !e.target.checked; count(); });
+    row.querySelector('[data-club]').addEventListener('change', e => { drv.club[id] = e.target.value; });
+    row.querySelector('[data-hide]')?.addEventListener('click', async () => { (driveCfg.hidden ||= {})[id] = 1; await saveKV('drive', driveCfg); drawDrive(); });
+  });
+  $('#drvRe').addEventListener('click', () => drawDrive(true));
+  $('#drvAll')?.addEventListener('click', () => { drv.all = !drv.all; drawDrive(); });
+  $('#drvGo')?.addEventListener('click', () => {
+    const chosen = [...box.querySelectorAll('.vrow')].filter(r => r.querySelector('[data-on]').checked).map(r => ({ f: drv.files.find(f => f.id === r.dataset.id), club: r.querySelector('[data-club]').value }));
+    if (chosen.length) driveAnalyse(chosen);
+  });
+}
+// Analyse the chosen Drive videos: one session per club, each video downloaded just before it is analysed.
+async function driveAnalyse(chosen) {
+  if (!driveTokenOk()) return drawDrive();
+  const groups = [];
+  for (const c of chosen) { let g = groups.find(g => g.club === c.club); if (!g) groups.push(g = { club: c.club, items: [] }); g.items.push(c.f); }
+  let lastId = null, made = 0;
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi], token = driveCfg.token;
+    const files = g.items.map(f => ({ name: f.name, load: (onProgress, signal) => gdrive.download(token, f, { onProgress, signal }) }));
+    const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '' });
+    if (res === 'busy') return;
+    if (res === 'cancelled' || res === 'error') break;
+    const sid = res.startsWith('done:') ? res.slice(5) : null;
+    if (sid) { lastId = sid; made++; }
+    for (const f of g.items) (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club };
+    await saveKV('drive', driveCfg);
+  }
+  if (!lastId) { if ($('#drvList')) drawDrive(); return; }
+  if (!location.hash || location.hash === '#analyze') location.hash = made > 1 ? 'progress' : 'session-' + lastId;
+  else toast('Analysis finished: open it from Progress.');
+  if (made > 1) toast(`${made} sessions saved, one per club`);
+}
+
 let practiceView = { last: 5, club: null };
 function renderPractice(fromSync) {
   // opening the tab syncs quietly when sync is set up and the last sync is over 10 minutes old
@@ -809,6 +925,29 @@ function renderData() {
     </div>
   </section>
 
+  <section class="card" id="drvSetup"><h2>Swing videos from Google Drive</h2>
+    <p class="muted">Save swing videos to one Google Drive folder, from your phone or a computer. The Analyze tab then lists the new ones, you pick the club for each, and they are analysed on this phone. The app can only read your Drive (it never changes or uploads anything), and the Google sign-in stays on this phone.</p>
+    ${driveReady() ? `<p>Folder: <b>${esc(driveCfg.folderName)}</b> <span class="muted small">${Object.keys(driveCfg.done || {}).length} videos analysed</span></p>
+      ${driveCfg.error ? `<p class="qfb bad">${esc(driveCfg.error)}</p>` : ''}
+      <div class="row"><a class="btn small primary" href="#analyze">See new videos</a><button class="btn small" id="drvEdit">Change settings</button> <button class="btn small danger" id="drvOff">Disconnect</button></div>` : driveCfg?.error ? `<p class="qfb bad">${esc(driveCfg.error)}</p>` : ''}
+    <div id="drvForm" ${driveReady() ? 'hidden' : ''}>
+      <div class="opts"><label class="f">Google client ID<input id="dvCid" placeholder="…apps.googleusercontent.com" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(driveCfg?.clientId || '')}"></label>
+      <label class="f">Folder link or name<input id="dvFolder" placeholder="Swing videos" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(driveCfg?.folderInput || '')}"></label></div>
+      <div class="row"><button class="btn primary" id="dvGo">Sign in to Google and connect</button></div>
+      <div id="dvOut"></div>
+      <details><summary>One-time Google setup (about 10 minutes, free)</summary>
+        <p class="muted small">Google only lets an app read Drive through a sign-in "client" you own. You make it once, on a computer if you can.</p><ol>
+        <li>Go to console.cloud.google.com, sign in with the Google account that has your videos, and create a project called Swing Lab.</li>
+        <li>In APIs &amp; Services, Library, search for Google Drive API and press Enable.</li>
+        <li>In APIs &amp; Services, OAuth consent screen (Google Auth Platform): choose External, app name Swing Lab, your email for support and contact. Under Audience, leave it in Testing and add your own Gmail address as a test user. Under Data access, add the scope drive.readonly.</li>
+        <li>In Clients (or Credentials, Create credentials, OAuth client ID): type Web application, name Swing Lab.</li>
+        <li>Authorised JavaScript origins: <code>${esc(location.origin)}</code></li>
+        <li>Authorised redirect URIs: <code>${esc(driveRedirect())}</code></li>
+        <li>Create it and copy the Client ID (it ends in .apps.googleusercontent.com). Paste it above with your folder's name, then sign in.</li>
+      </ol><p class="muted small">When you sign in, Google warns that it hasn't verified the app: that's expected for an app only you use. Press Continue. The sign-in lasts an hour, after which the Analyze tab asks you to sign in again. To remove access at any time, open your Google Account, Security, Third-party connections.</p></details>
+    </div>
+  </section>
+
   <section class="card"><h2>3. Practice swing videos</h2>
     <p>Save the swing videos from RangeX (or your camera roll) to your phone, then analyse them on the Analyze tab. Set the camera angle if the app can't tell, and analyse videos from one session together.</p>
     <a class="btn" href="#analyze">Go to Analyze</a>
@@ -884,6 +1023,30 @@ function renderData() {
     const m = await syncNow();
     if (m.error) { syncCfg = prev; b.disabled = false; b.textContent = 'Connect and sync'; $('#syOut').innerHTML = `<p class="qfb bad">${esc(m.error)}</p>`; if (prev) await saveKV('sync', prev); else await store.del('kv', 'sync').catch(() => {}); return; }
     toast(syncMsg(m)); renderData();
+  });
+  $('#drvEdit')?.addEventListener('click', () => { $('#drvForm').hidden = false; $('#dvFolder').focus(); });
+  $('#drvOff')?.addEventListener('click', async () => {
+    const b = $('#drvOff');
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to disconnect'; return; }
+    driveCfg = null; drv.files = null; await store.del('kv', 'drive').catch(() => {}); toast('Disconnected from Google Drive.'); renderData();
+  });
+  $('#dvGo').addEventListener('click', async () => {
+    const clientId = gdrive.cleanClientId($('#dvCid').value), folderInput = $('#dvFolder').value.trim();
+    if (!clientId) { $('#dvOut').innerHTML = '<p class="qfb bad">Paste the client ID from Google Cloud. It ends in .apps.googleusercontent.com.</p>'; return; }
+    if (!folderInput) { $('#dvOut').innerHTML = '<p class="qfb bad">Enter the folder\'s name or paste its link.</p>'; return; }
+    const same = driveCfg && driveCfg.clientId === clientId;
+    driveCfg = { ...(same ? driveCfg : {}), clientId, folderInput, folderId: '', folderName: '', error: '', done: driveCfg?.done || {}, hidden: driveCfg?.hidden || {} };
+    drv.files = null;
+    if (same && driveTokenOk()) { // already signed in: just look the folder up
+      const b = $('#dvGo'); b.disabled = true;
+      const f = await gdrive.findFolder(driveCfg.token, folderInput);
+      if (f.error) driveCfg.error = f.error; else Object.assign(driveCfg, { folderId: f.id, folderName: f.name });
+      await saveKV('drive', driveCfg);
+      if (!f.error) toast(`Connected to ${f.name}`);
+      return renderData();
+    }
+    if (!same) driveCfg.token = '';
+    driveSignIn('data');
   });
   view.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', async () => {
     if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap to confirm'; return; }

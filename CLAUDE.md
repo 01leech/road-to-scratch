@@ -13,12 +13,12 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - No build step and no dependencies at runtime. Serve the folder statically (`python3 -m http.server`).
 
 ## Rules
-- Everything stays on the user's device. No analytics, no uploads, no third-party requests at runtime. One exception, opt-in: "Sync from your data repo" (`js/sync.js`) reads one shot file from the owner's private GitHub repo via api.github.com with a read-only fine-grained token the user pastes in. The token lives only in IndexedDB (kv `sync`), never in backups, and nothing is ever sent to GitHub but that read.
+- Everything stays on the user's device. No analytics, no uploads, no third-party requests at runtime. One exception, opt-in: "Sync from your data repo" (`js/sync.js`) reads one shot file from the owner's private GitHub repo via api.github.com with a read-only fine-grained token the user pastes in. The token lives only in IndexedDB (kv `sync`), never in backups, and nothing is ever sent to GitHub but that read. Second exception, opt-in: "Swing videos from Google Drive" (`js/drive.js`): the owner's own Google OAuth client ID (Google's redirect sign-in, no Google script loaded, scope drive.readonly), then the app lists one folder and downloads only the videos the user picks; analysis stays on the device. The hour-long access token lives only in IndexedDB (kv `drive`, with which videos were analysed or hidden), never in backups.
 - Arccos has no public API: never scrape it or use private endpoints. Stats are entered by the user.
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`, repo sync with `node test/sync.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`, repo sync with `node test/sync.mjs`; Drive helpers with `node test/drive.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
@@ -41,6 +41,9 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 ## Coaching diagrams
 - `js/anim.js` animates a jointed 3D golfer (pelvis and chest turn about the spine, hands on a tilted swing plane, wrist hinge and release, two-bone arms and legs) seen down the line or face on, drawn as a smooth human golfer by `js/human3d.js` (SVG keeps the guides and props). Fault params bend the model swing; drills add props and guides in the projected 2D space.
 - `js/human3d.js`: WebGL2 ray-marched golfer (rounded body shapes blended together, cap, shirt, trousers, shoes, glove, club, soft shadow). One shared GL canvas is copied into each 2D canvas; the camera comes from `anim.js` `makeCam`/`orbitCam` so it lines up with the SVG guides. It is a generic figure posed from the joints, not the user's real body. The floor shadow falls away from the camera. Used by the coaching diagrams; without WebGL2 they keep the SVG figure.
+
+## Videos from Google Drive
+- The Analyze tab lists new videos in the connected folder; the user picks a club per video (unticks to skip, or hides). `driveAnalyse` runs `run()` once per club (one session per club), each video downloaded just before it is analysed (`run` accepts `{ name, load }` items). Club `<option>`s carry a `value`, because the translation layer rewrites option text.
 
 ## Practice and My game
 - `js/practice.js` (pure): launch-monitor shots stored in kv `range` (sessions of shots, yards and mph, right = positive) analysed per club against per-club-type targets (`TARGETS`): strike (smash, heel/toe guessed from curve against face-to-path), attack, face-to-path, path, start line, dispersion, distance control, launch/spin. Shots with club numbers the monitor clearly misread are flagged and keep only their ball flight. Returns what's going well and a scored work list, each item with feel, drill and checkpoint. Fewer than 10 shots of a club is labelled an early read.

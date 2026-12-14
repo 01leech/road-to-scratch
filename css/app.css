@@ -224,3 +224,4 @@ input,select,textarea{border-radius:14px}
 .ev li.good{border-color:var(--ok)}.ev li.bad{border-color:var(--red)}
 .ev .src{display:inline-block;font-size:11px;font-weight:700;color:var(--muted);margin-right:4px;text-transform:uppercase;letter-spacing:.03em}
 .prio summary .tag{margin-left:6px}
+.vlist{display:flex;flex-direction:column;margin:8px 0}.vrow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}.vrow .check{flex:1 1 200px;align-items:flex-start;word-break:break-word}.vctl{display:flex;gap:8px;align-items:center}.vctl select{min-width:110px}
