@@ -47,5 +47,7 @@ const file = await d.download('T', { id: 'v1', name: 'a.mov', type: 'video/quick
 ok(file.name === 'a.mov' && file.size === 1000 && file.type === 'video/quicktime' && prog.at(-1) === 1 && prog.length === 2, 'download with progress');
 let err = null; try { await d.download('T', { id: 'v1', name: 'a' }, { fetchImpl: fake([[/alt=media/, res(401, {})]]) }); } catch (e) { err = e; }
 ok(err && err.expired, 'download with expired sign-in throws');
+ok(d.thumbUrl('https://lh3.googleusercontent.com/drive-storage/AJQ=s220') === 'https://lh3.googleusercontent.com/drive-storage/AJQ=s400', 'thumbnail asked larger');
+ok(d.thumbUrl('javascript:alert(1)') === '' && d.thumbUrl('https://evil.com/x.png') === '' && d.thumbUrl(undefined) === '', 'only Google thumbnail hosts');
 console.log(fail ? `${fail} FAIL` : 'all ok');
 process.exit(fail ? 1 : 0);

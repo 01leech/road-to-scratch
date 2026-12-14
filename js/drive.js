@@ -71,16 +71,19 @@ export async function findFolder(token, input, fetchImpl = fetch) {
   return { id: files[0].id, name: files[0].name };
 }
 
+// Drive's short-lived thumbnail link (a still from the video), asked for a little larger. Only https Google image hosts.
+export const thumbUrl = u => /^https:\/\/[a-z0-9.-]+\.(googleusercontent|google)\.com\//.test(u || '') ? u.replace(/=s\d+$/, '=s400') : '';
+
 // Videos in the folder, newest first: [{ id, name, size, created, ms, type }] or { error }.
 export async function listVideos(token, folderId, fetchImpl = fetch) {
   const out = []; let page = '';
   for (let n = 0; n < 5; n++) {
-    const q = new URLSearchParams({ q: `'${folderId}' in parents and trashed=false and mimeType contains 'video/'`, fields: 'nextPageToken,files(id,name,size,createdTime,mimeType,videoMediaMetadata(durationMillis))', orderBy: 'createdTime desc', pageSize: '100', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' });
+    const q = new URLSearchParams({ q: `'${folderId}' in parents and trashed=false and mimeType contains 'video/'`, fields: 'nextPageToken,files(id,name,size,createdTime,mimeType,thumbnailLink,videoMediaMetadata(durationMillis))', orderBy: 'createdTime desc', pageSize: '100', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' });
     if (page) q.set('pageToken', page);
     const x = await call(`${API}?${q}`, token, fetchImpl);
     if (x.error) return x;
     const j = await x.r.json();
-    for (const f of j.files || []) out.push({ id: f.id, name: f.name, size: +f.size || 0, created: Date.parse(f.createdTime) || 0, ms: +f.videoMediaMetadata?.durationMillis || 0, type: f.mimeType });
+    for (const f of j.files || []) out.push({ id: f.id, name: f.name, size: +f.size || 0, created: Date.parse(f.createdTime) || 0, ms: +f.videoMediaMetadata?.durationMillis || 0, type: f.mimeType, thumb: thumbUrl(f.thumbnailLink) });
     if (!(page = j.nextPageToken)) break;
   }
   return { files: out };

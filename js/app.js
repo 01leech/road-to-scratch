@@ -14,7 +14,7 @@ import { gameVerdict } from './verdict.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-p';
+export const VERSION = '2026.12.14-q';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -652,7 +652,7 @@ async function driveReturn() {
 }
 const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
 const fmtDur = ms => { const t = Math.round(ms / 1000); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
-const drv = { files: null, all: false, club: {}, off: {} }; // the folder's list for this visit, choices per video
+const drv = { files: null, all: false, club: {}, off: {}, got: {}, url: {}, open: null }; // the folder's list for this visit, choices per video, videos downloaded to watch
 async function drawDrive(refresh) {
   const box = $('#drvList'); if (!box) return;
   if (!driveTokenOk()) {
@@ -675,10 +675,11 @@ async function drawDrive(refresh) {
   const seen = f => driveCfg.done?.[f.id] ? 'analysed' : driveCfg.hidden?.[f.id] ? 'hidden' : '';
   const fresh = drv.files.filter(f => !seen(f)), shown = drv.all ? drv.files : fresh, old = drv.files.length - fresh.length;
   const pick = f => drv.club[f.id] || driveCfg.done?.[f.id]?.club || settings.club;
-  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Pick the club for each video, untick any you want to skip, then analyse.' : 'No new videos.'}</p>
+  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Tap a picture to watch the video. Pick the club for each one, untick any you want to skip, then analyse.' : 'No new videos.'}</p>
     <div class="vlist">${shown.map(f => `<div class="vrow" data-id="${esc(f.id)}">
+      <button class="vthumb" data-watch aria-label="Watch the video">${f.thumb ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<span class="vplayi" aria-hidden="true">▶</span></button>
       <label class="check"><input type="checkbox" data-on ${drv.off[f.id] || seen(f) ? '' : 'checked'}><span><b>${esc(f.name)}</b><br><span class="muted small">${f.created ? esc(new Date(f.created).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''}${f.ms ? ' · ' + fmtDur(f.ms) : ''}${f.size ? ' · ' + fmtSize(f.size) : ''}${seen(f) ? ` · <span class="tag">${seen(f) === 'analysed' ? 'Analysed' : 'Hidden'}</span>` : ''}</span></span></label>
-      <div class="vctl"><select data-club aria-label="Club">${CLUB_LIST.map(c => `<option value="${c}"${c === pick(f) ? ' selected' : ''}>${c}</option>`).join('')}</select>${seen(f) ? '' : '<button class="btn small ghost" data-hide>Hide</button>'}</div></div>`).join('')}</div>`
+      <div class="vctl"><select data-club aria-label="Club">${CLUB_LIST.map(c => `<option value="${c}"${c === pick(f) ? ' selected' : ''}>${c}</option>`).join('')}</select>${seen(f) ? '' : '<button class="btn small ghost" data-hide>Hide</button>'}</div><div class="vplay" hidden></div></div>`).join('')}</div>`
     : `<p class="muted small">${drv.files.length ? 'No new videos. Save swing videos to this folder and check again.' : 'This folder has no videos yet. Save swing videos to it (from the Google Drive app: + then Upload) and check again.'}</p>`}
     <div class="row">${shown.length ? '<button class="btn primary" id="drvGo"></button>' : ''}<button class="btn small" id="drvRe">Check again</button>${old ? `<button class="btn small ghost" id="drvAll">${drv.all ? 'Show only new videos' : `Show analysed and hidden (${old})`}</button>` : ''}</div>
     <p class="muted small">Big slow-motion clips take a while to download on mobile data. Videos are only read from Drive: the analysis runs on this phone.</p>`;
@@ -688,6 +689,9 @@ async function drawDrive(refresh) {
     const id = row.dataset.id;
     row.querySelector('[data-on]').addEventListener('change', e => { drv.off[id] = !e.target.checked; count(); });
     row.querySelector('[data-club]').addEventListener('change', e => { drv.club[id] = e.target.value; });
+    row.querySelector('[data-watch]').addEventListener('click', () => driveWatch(row, drv.files.find(f => f.id === id)));
+    row.querySelector('img')?.addEventListener('error', e => e.target.remove());
+    if (drv.open === id && drv.got[id]) driveWatch(row, drv.files.find(f => f.id === id), true);
     row.querySelector('[data-hide]')?.addEventListener('click', async () => { (driveCfg.hidden ||= {})[id] = 1; await saveKV('drive', driveCfg); drawDrive(); });
   });
   $('#drvRe').addEventListener('click', () => drawDrive(true));
@@ -697,21 +701,47 @@ async function drawDrive(refresh) {
     if (chosen.length) driveAnalyse(chosen);
   });
 }
+// Play a Drive video in its row, so the club is easy to pick. Downloads it once; the analysis reuses the download.
+async function driveWatch(row, f, reopen) {
+  const box = row.querySelector('.vplay'); if (!box || !f) return;
+  if (!reopen && drv.open === f.id && !box.hidden) { box.querySelector('video')?.pause(); box.hidden = true; drv.open = null; return; }
+  view.querySelectorAll('.vplay').forEach(b => { if (b !== box) { b.querySelector('video')?.pause(); b.hidden = true; } });
+  drv.open = f.id; box.hidden = false;
+  if (!drv.got[f.id]) {
+    if (drv.loading === f.id) return;
+    if (!driveTokenOk()) return drawDrive();
+    drv.loading = f.id;
+    box.innerHTML = `<p class="muted small"><span>Loading the video…</span> <b>0%</b></p>`;
+    const pct = box.querySelector('b');
+    try { drv.got[f.id] = await gdrive.download(driveCfg.token, f, { onProgress: p => { pct.textContent = Math.round(p * 100) + '%'; } }); }
+    catch (e) {
+      box.innerHTML = `<p class="qfb bad">${esc(e.message || e)}</p>`;
+      if (e.expired) { driveCfg.token = ''; saveKV('drive', driveCfg); }
+      return;
+    } finally { drv.loading = null; }
+    if (drv.open !== f.id || !box.isConnected) return;
+  }
+  const url = drv.url[f.id] ||= URL.createObjectURL(drv.got[f.id]);
+  box.innerHTML = `<video src="${esc(url)}" controls playsinline ${reopen ? '' : 'autoplay'} muted preload="metadata"></video>`;
+}
+const driveForget = id => { if (drv.url[id]) URL.revokeObjectURL(drv.url[id]); delete drv.url[id]; delete drv.got[id]; if (drv.open === id) drv.open = null; };
+
 // Analyse the chosen Drive videos: one session per club, each video downloaded just before it is analysed.
 async function driveAnalyse(chosen) {
   if (!driveTokenOk()) return drawDrive();
+  view.querySelectorAll('.vplay video').forEach(v => v.pause());
   const groups = [];
   for (const c of chosen) { let g = groups.find(g => g.club === c.club); if (!g) groups.push(g = { club: c.club, items: [] }); g.items.push(c.f); }
   let lastId = null, made = 0;
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi], token = driveCfg.token;
-    const files = g.items.map(f => ({ name: f.name, load: (onProgress, signal) => gdrive.download(token, f, { onProgress, signal }) }));
+    const files = g.items.map(f => ({ name: f.name, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
     const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '' });
     if (res === 'busy') return;
     if (res === 'cancelled' || res === 'error') break;
     const sid = res.startsWith('done:') ? res.slice(5) : null;
     if (sid) { lastId = sid; made++; }
-    for (const f of g.items) (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club };
+    for (const f of g.items) { (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club }; driveForget(f.id); }
     await saveKV('drive', driveCfg);
   }
   if (!lastId) { if ($('#drvList')) drawDrive(); return; }
