@@ -18,7 +18,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection and the tracer with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection and the tracer with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, the 3D clean-up with `node test/body3d.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
@@ -34,7 +34,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - `img/holes/*.jpg` are real holes from USDA NAIP aerial imagery (public domain, fetched at build time from imagery.nationalmap.gov), cropped and rotated so the shot plays up the frame. `PHOTO_HOLES` in `js/quiz.js` places ball, pin and targets on them. They ship with the app (listed in `sw.js`); the app never fetches imagery at runtime.
 
 ## Guided replay
-- `js/replay.js` drives the session's player: guided stops at setup/top/pre-impact/finish with a coaching line each, three live measurements with a synced graph, a cut-out "studio" view (MediaPipe segmentation masks, stored run-length encoded at 120 px wide only for frames inside swings) and a rotatable 3D skeleton (world landmarks). Both are optional fields on the `poses` record. Outlines are made after tracking (`trackOutlines`), only for swing frames and only on the GPU path: segmentation on the CPU path (always used on iPhone) hangs or aborts. Without a stored outline the replay cuts the golfer out with a body-shaped mask drawn from the joints (`bodyMask`); without world landmarks the 3D button is disabled.
+- `js/replay.js` drives the session's player: guided stops at setup/top/pre-impact/finish with a coaching line each, three live measurements with a synced graph, a cut-out "studio" view (MediaPipe segmentation masks, stored run-length encoded at 120 px wide only for frames inside swings) and a rotatable 3D view (world landmarks cleaned in `js/body3d.js`: one body frame from address, smoothing, fixed bone lengths, planted feet, estimated club; drawn with the diagram mannequin from `js/anim.js`). Both are optional fields on the `poses` record. Outlines are made after tracking (`trackOutlines`), only for swing frames and only on the GPU path: segmentation on the CPU path (always used on iPhone) hangs or aborts. Without a stored outline the replay cuts the golfer out with a body-shaped mask drawn from the joints (`bodyMask`); without world landmarks the 3D button is disabled.
 - The clubhead path is estimated from the hands and arms (the pose model does not see the club) and is always drawn dashed and labelled "estimate".
 - The shot tracer is drawn on both the video and the cut-out scan (the scan widens to take in the flight).
 

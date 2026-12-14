@@ -214,6 +214,7 @@ export default {
 "Downswing hand path": "下杆手部路径",
 "Downswing time": "下杆时间",
 "Downswing ±{n}": "下杆 ±{n}",
+"Drag to turn · club and depth are estimates": "拖动旋转 · 球杆和深度为估算",
 "Draw": "小左曲",
 "Drawn from the ball flight you picked, in this camera's perspective.": "根据你选择的球路，按此摄像角度绘制。",
 "Drills": "练习",

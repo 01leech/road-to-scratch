@@ -202,3 +202,5 @@ input,select,textarea{border-radius:14px}
 .rp-phases{flex:1 1 auto}
 .rp-coach h3{margin:4px 0 2px;font-size:20px}.rp-coach p{margin:0}
 @media (max-width:520px){.rp-stage{gap:6px}.rp-pane{border-radius:14px}.rp-chip b{font-size:17px}.rp-phases{order:5;width:100%}}
+.rp-3dv{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
+.rp-legend3{z-index:2}

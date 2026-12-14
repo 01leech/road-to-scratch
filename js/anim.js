@@ -200,13 +200,19 @@ const CAM = {
   fo: { eye: [0.25, 1.3, 4.6], at: [0.05, 0.85, 0.1], origin: [400, 752] },
 };
 const PXM = 300; // diagram units per metre at the golfer
-function camera(view) {
-  const c = CAM[view], f = V.norm(V.sub(c.at, c.eye)), r = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(r, f);
-  const ref = (p) => { const q = V.sub(p, c.eye); return [V.dot(q, r), V.dot(q, u), V.dot(q, f)]; };
-  const z0 = ref([0, 0, 0])[2], F = PXM * z0, o = ref([0, 0, 0]);
-  const ox = c.origin[0] - F * o[0] / o[2], oy = c.origin[1] + F * o[1] / o[2];
-  return { proj: p => { const q = ref(p); return [ox + F * q[0] / q[2], oy - F * q[1] / q[2], q[2]]; }, scale: z => F / z };
+// A perspective camera at eye looking at at; the floor point (0,0,0) lands on origin, pxm units per metre there.
+export function makeCam(eye, at, origin, pxm = PXM) {
+  const f = V.norm(V.sub(at, eye)), r = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(r, f);
+  const ref = (p) => { const q = V.sub(p, eye); return [V.dot(q, r), V.dot(q, u), V.dot(q, f)]; };
+  const o = ref([0, 0, 0]), F = pxm * o[2];
+  const ox = origin[0] - F * o[0] / o[2], oy = origin[1] + F * o[1] / o[2];
+  return { proj: p => { const q = ref(p); return [ox + F * q[0] / Math.max(0.2, q[2]), oy - F * q[1] / Math.max(0.2, q[2]), q[2]]; }, scale: z => F / Math.max(0.2, z) };
 }
+// Turn round the golfer: yaw 0 = down the line (from behind the hands), π/2 = face on.
+export function orbitCam(yaw, origin, pxm, { dist = 4.6, height = 1.35, at = [0, 0.95, 0.25] } = {}) {
+  return makeCam([at[0] - dist * Math.cos(yaw), height, at[2] + dist * Math.sin(yaw)], at, origin, pxm);
+}
+const camera = view => makeCam(CAM[view].eye, CAM[view].at, CAM[view].origin);
 const CAMS = { dtl: camera('dtl'), fo: camera('fo') };
 
 // 2D joints in diagram space for guides, props and the hand trail (same names as before)
@@ -305,6 +311,18 @@ function drawFigure(F, J, o, P) {
   if (o.split && J.head2) { const q = [lerp(J.hand[0], J.head2[0], 0.12), lerp(J.hand[1], J.head2[1], 0.12)]; set(F.splitHand, { cx: q[0], cy: q[1], r: 9, opacity: 1 }); }
   if (o.trail) { F.pts.push(J.hand.map(Math.round).join(',')); if (F.pts.length > 70) F.pts.shift(); set(F.trail, { points: F.pts.join(' ') }); }
 }
+
+// The shaded 3D mannequin, for joints that come from elsewhere (the replay's 3D view of your own swing).
+// B: joints in metres (same names as body3), cam: makeCam/orbitCam. Returns { draw(B, cam), g }.
+export function createMannequin(parent, color = C.fix, { clubDash = false } = {}) {
+  const g = el('g', {}, parent), F = makeFigure(g, color, {});
+  if (clubDash) F.parts.club.main.setAttribute('stroke-dasharray', '9 6');
+  return { g, draw(B, cam) {
+    const p2 = v => { const q = cam.proj(v); return [q[0], q[1]]; };
+    drawFigure(F, { B, cam, fo: false, hand: p2(B.hand), head2: p2(B.clubHead) }, {}, {});
+  } };
+}
+export { el as svgEl };
 
 // guides: drawn once from the address pose of the fixed swing
 function drawGuides(g, view, kind, A, T) {
@@ -529,3 +547,4 @@ export function mountAll(root) {
     try { kind === 'fault' ? mountFault(n, key) : mountDrill(n, key); } catch (e) { console.error(e); n.remove(); }
   }
 }
+export const _test = { body3, timeline, stateAt, total }; // for test/replay.mjs

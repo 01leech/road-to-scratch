@@ -214,6 +214,7 @@ export default {
 "Downswing hand path": "다운스윙 손 경로",
 "Downswing time": "다운스윙 시간",
 "Downswing ±{n}": "다운스윙 ±{n}",
+"Drag to turn · club and depth are estimates": "드래그해서 돌리기 · 클럽과 깊이는 추정치",
 "Draw": "드로우",
 "Drawn from the ball flight you picked, in this camera's perspective.": "선택한 구질을 이 카메라 시점에 맞춰 그렸습니다.",
 "Drills": "드릴",
