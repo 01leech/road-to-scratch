@@ -63,5 +63,18 @@ ok(!cv.sure, 'a tie is not sure');
   const g = r.fitGrid(f);
   ok(g && Math.abs(g.cells.path.cx - (100 + 140 + 35)) < 30, 'and the grid fills in the one it missed');
 }
+// the grid's shape from an earlier video places the grid from two or three labels (phone moved and a bit closer)
+{
+  const W = 1080, cell = (c, r) => ({ cx: 200 + c * 140 + r * 3, cy: 1100 + r * 125 - c * 2, h: 20, w: 90 });
+  const all = {}; for (const f of r.FIELDS) all[f.key] = cell(f.col, f.row);
+  const g = r.fitGrid(all), shape = [g.gx[0], g.gx[1], g.gy[0], g.gy[1]].map(x => x / W);
+  const moved = (c, rr) => { const p = cell(c, rr); return { ...p, cx: (p.cx - 200) * 1.1 + 260, cy: (p.cy - 1100) * 1.1 + 1050 }; };
+  const two = r.fitGridPrior({ carry: moved(1, 0), ballSpeed: moved(3, 1) }, shape, W);
+  const want = moved(1, 2);
+  ok(two && Math.hypot(two.cells.path.cx - want.cx, two.cells.path.cy - want.cy) < 3, 'two labels and the remembered shape place the grid');
+  const bad = r.fitGridPrior({ carry: moved(1, 0), ballSpeed: moved(3, 1), smash: { ...moved(0, 2), cx: 900 } }, shape, W);
+  ok(bad && !bad.cells.smash.partial && Math.abs(bad.cells.smash.cx - moved(0, 2).cx) < 3, 'a label that doesn\'t fit is dropped');
+  ok(r.fitGridPrior({ carry: moved(1, 0), total: { ...moved(2, 0), cx: moved(1, 0).cx + 20 } }, shape, W) === null, 'two labels that don\'t fit the shape: no grid');
+}
 console.log(fail ? `${fail} FAIL` : 'all ok');
 process.exit(fail ? 1 : 0);

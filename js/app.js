@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-zd';
+export const VERSION = '2026.12.20-ze';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -284,12 +284,12 @@ async function run(files, opts = {}) {
       const scr = await looksLikeScreen(v, seek); lg.screen = [...scr.at]; lg.frame = scr.pic;
       if (scr.yes) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
         status('Reading the shot numbers…', 0);
-        let rx = await screen.readVideo(v, seek, { hint: settings.rxPanel, onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
+        let rx = await screen.readVideo(v, seek, { hint: settings.rxPanel, shape: settings.rxGrid, onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
         if (!live()) { closeVideo(v); return 'cancelled'; }
         await screen.stopEngine(); // free the text reader's memory before body tracking (iPhone)
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
-        if (rx?.panel) { settings.rxPanel = rx.panel; saveKV('settings', settings); } // next video: look there first
+        if (rx?.panel) { settings.rxPanel = rx.panel; if (rx.gridShape) settings.rxGrid = rx.gridShape; saveKV('settings', settings); } // next video: look there first, with the grid's shape
         // clearly the RangeX screen but unreadable: tracking a body over the whole video would only find the small
         // golfer in the replay and judge a wrong swing, so stop here and say so
         if (!rx && scr.at.every(a => a[1] > 0.12 && a[2] > 0.01)) { lg.kind = 'screen'; closeVideo(v); continue; }

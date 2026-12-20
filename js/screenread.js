@@ -92,10 +92,47 @@ export function fitGrid(found) {
   const colStep = Math.hypot(gx[0], gy[0]), rowStep = Math.hypot(gx[1], gy[1]);
   const err = Math.max(...pts.map(p => { const [x, y] = at(p[0], p[1]); return Math.hypot(x - p[2], y - p[3]); }));
   if (!(colStep > 0) || err > colStep * 0.25) return null; // not RangeX's grid
+  return gridOf(gx, gy, found);
+}
+function gridOf(gx, gy, found) {
+  const at = (c, r) => [gx[0] * c + gx[1] * r + gx[2], gy[0] * c + gy[1] * r + gy[2]];
   const hs = Object.values(found).map(f => f.h).sort((a, b) => a - b), h = hs[hs.length >> 1];
   const cells = {};
   for (const f of FIELDS) { const [x, y] = at(f.col, f.row); cells[f.key] = found[f.key] ? { ...found[f.key], h } : { cx: x, cy: y, h, guessed: true }; }
-  return { cells, colStep, rowStep, angle: Math.atan2(gy[0], gx[0]), h, gx, gy };
+  return { cells, colStep: Math.hypot(gx[0], gy[0]), rowStep: Math.hypot(gx[1], gy[1]), angle: Math.atan2(gy[0], gx[0]), h, gx, gy };
+}
+// The grid's shape from an earlier video ([a, b, d, e]: x per column, x per row, y per column, y per row, as fractions
+// of the frame width): the owner films the screen the same way, so two or three labels place the whole grid, only
+// its position and size being fitted. Labels that don't fit are dropped one at a time.
+export function fitGridPrior(found, shape, W) {
+  if (!shape || !W) return null;
+  const [a, b, d, e] = shape.map(v => v * W);
+  let pts = FIELDS.filter(f => found[f.key]).map(f => ({ key: f.key, u: a * f.col + b * f.row, v: d * f.col + e * f.row, x: found[f.key].cx, y: found[f.key].cy, cell: f.col + ',' + f.row }));
+  const col = Math.hypot(a, d);
+  const fit = ps => {
+    const n = ps.length, mu = ps.reduce((s, p) => s + p.u, 0) / n, mv = ps.reduce((s, p) => s + p.v, 0) / n, mx = ps.reduce((s, p) => s + p.x, 0) / n, my = ps.reduce((s, p) => s + p.y, 0) / n;
+    const den = ps.reduce((s, p) => s + (p.u - mu) ** 2 + (p.v - mv) ** 2, 0);
+    if (!(den > 0)) return null;
+    const k = ps.reduce((s, p) => s + (p.u - mu) * (p.x - mx) + (p.v - mv) * (p.y - my), 0) / den, tx = mx - k * mu, ty = my - k * mv;
+    const err = Math.max(...ps.map(p => Math.hypot(k * p.u + tx - p.x, k * p.v + ty - p.y)));
+    return { k, tx, ty, err, ok: k > 0.6 && k < 1.6 && err < col * k * (n >= 3 ? 0.25 : 0.12) };
+  };
+  while (pts.length >= 2) {
+    const f = fit(pts);
+    if (f && f.ok) {
+      const keep = Object.fromEntries(pts.map(p => [p.key, found[p.key]]));
+      const g = gridOf([f.k * a, f.k * b, f.tx], [f.k * d, f.k * e, f.ty], keep);
+      g.prior = pts.length;
+      return g;
+    }
+    if (pts.length <= 2) return null;
+    // drop the label whose removal leaves the best fit (a bad label pulls a plain fit toward itself)
+    let bi = -1, be = Infinity;
+    pts.forEach((_, i) => { const t = fit(pts.filter((_, j) => j !== i)); if (t && t.err < be) { be = t.err; bi = i; } });
+    if (bi < 0) return null;
+    pts = pts.filter((_, i) => i !== bi);
+  }
+  return null;
 }
 
 // "397" -> 39.7 (the decimal point often drops out; RangeX shows a fixed number of decimals per field), "5.0L" -> -5.0.
@@ -301,7 +338,7 @@ export async function readGrid(canvas, region) {
   }
   // a few labels found but not enough: they place the panel, so read just the panel again, larger
   if (!region && best && best.n >= 2 && best.n < 8) {
-    const g0 = fitGrid(best.found), fl = Object.values(best.found);
+    const g0 = fitGrid(best.found) || fitGridPrior(best.found, readGrid.shape, W), fl = Object.values(best.found);
     if (g0 || fl.length >= 2) {
       const at = (c, r) => [g0.gx[0] * c + g0.gx[1] * r + g0.gx[2], g0.gy[0] * c + g0.gy[1] * r + g0.gy[2]];
       // no grid (the labels found sit on one line): a box around them, wide enough for the whole panel
@@ -323,8 +360,9 @@ export async function readGrid(canvas, region) {
     }
   }
   readGrid.last = { size: [W, H], tries };
-  if (!best || best.n < 5) return null;
-  const grid = fitGrid(best.found);
+  if (!best) return null;
+  let grid = best.n >= 5 ? fitGrid(best.found) : null;
+  if (!grid && best.n >= 2) { grid = fitGridPrior(best.found, readGrid.shape, W); if (grid) readGrid.last.prior = grid.prior; }
   return grid ? { grid, found: best.found } : null;
 }
 export async function readFrame(canvas, region) {
@@ -362,13 +400,14 @@ function panelPicture(canvas, grid) {
 }
 
 // Read a whole video of the screen: a few frames, then the vote. Returns null when it isn't a RangeX shot screen.
-export async function readVideo(v, seek, { onProgress = () => {}, signal, hint } = {}) {
+export async function readVideo(v, seek, { onProgress = () => {}, signal, hint, shape } = {}) {
+  readGrid.shape = shape || null; // the grid's shape last time (see fitGridPrior)
   readGrid.hint = hint || null; // where the panel was last time (fractions of the frame): the owner films the same way
   const dur = v.duration || 0;
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
   const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
-  const readings = [], track = [], clubs = [], tries = []; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
+  const readings = [], track = [], clubs = [], tries = []; let shapeOut = null; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
   for (let i = 0; i < times.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     onProgress(i / times.length);
@@ -383,6 +422,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal, hint }
     fl.ok = !!r;
     if (!r) { if (++misses >= 4 && !readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
     region = panelBox(canvas, r.grid, 0.5);
+    if (!shapeOut && r.found >= 7 && !r.grid.prior) { const g = r.grid; shapeOut = [g.gx[0], g.gx[1], g.gy[0], g.gy[1]].map(x => +(x / canvas.width).toFixed(5)); readGrid.shape ||= shapeOut; }
     readings.push(r.readings);
     track.push([times[i], r.grid.gx, r.grid.gy]);
     if (!pic) { pic = panelPicture(canvas, r.grid); speed = playSpeed(await readText(canvas, r.grid, SPEED_BOX, 'x1:248')); }
@@ -404,9 +444,10 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal, hint }
   track.sort((a, b) => a[0] - b[0]);
   const sc = 1 / s; // back to the video's own pixels
   const cv = voteClub(clubs);
+  const gridShape = shapeOut;
   const panel = region && [region[0] / canvas.width, region[1] / canvas.height, region[2] / canvas.width, region[3] / canvas.height].map(x => +x.toFixed(4));
   freeCanvas(canvas);
-  return { panel, tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+  return { panel, gridShape, tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
 }
 
 // The replay speed ("x1:4") under the front replay, in grid units.
@@ -434,7 +475,7 @@ export async function readText(canvas, grid, [c0, c1, r0, r1], whitelist, k = 3,
 // band of bright rows, then the widest run of bright columns (the club icon and the tee sit apart from it). The
 // strip is enlarged smoothly to ~44 px text and handed to Tesseract as dark-on-white grey, not as hard black and
 // white, which merges the small digits (6 vs 8).
-export const CLUB_AREA = [-1.35, -0.3, -6.8, -5.3];
+export const CLUB_AREA = [-1.9, 0.4, -6.8, -5.3];
 export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', bin = false, info } = {}) { // bin: hard black and white (worse; kept for tests)
   const [c0, c1, r0, r1] = box;
   const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
@@ -457,19 +498,20 @@ export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', b
   // one reads as a club ("DRIVING RANGE" above and "My Motion Front" below are skipped that way)
   const mid = H / 2, cands = bands.filter(b => b[1] - b[0] >= 4).sort((a, b) => Math.abs((a[0] + a[1]) / 2 - mid) - Math.abs((b[0] + b[1]) / 2 - mid)).slice(0, 6);
   let first = '';
-  for (const band of cands) {
-    const t = await readBand(band);
+  for (const band of cands) for (let gi = 0; gi < 3; gi++) { // the widest runs of text on the line: icon, club, tee height sit apart
+    const t = await readBand(band, gi);
+    if (t === null) break;
     if (clubFromScreen(t)) return t;
     first ||= t;
   }
   if (info && !cands.length) info.miss = 'no line of text in the club area';
   return first;
-  async function readBand(band) {
+  async function readBand(band, gi = 0) {
   const th = band[1] - band[0] + 1;
   const cols = []; for (let x = 0; x < W; x++) { let n = 0; for (let y = band[0]; y <= band[1]; y++) if (on(y * W + x)) n++; cols.push(n); }
   const groups = []; for (let x = 0; x < W; x++) if (cols[x]) { const gp = groups.at(-1); if (gp && x - gp[1] <= Math.max(3, th * 0.3)) gp[1] = x; else groups.push([x, x]); }
-  const gx = groups.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
-  if (!gx || gx[1] - gx[0] < th * 1.2) { if (info) info.miss = 'no text-sized run in the club area'; return ''; }
+  const gx = groups.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[gi];
+  if (!gx || gx[1] - gx[0] < th * 1.2) { if (info && !gi) info.miss = 'no text-sized run in the club area'; return gi ? null : ''; }
   // the band again, now only over the text's columns (the icon is taller than the text)
   let ty0 = H, ty1 = -1; for (let y = band[0]; y <= band[1]; y++) for (let x = gx[0]; x <= gx[1]; x++) if (on(y * W + x)) { if (y < ty0) ty0 = y; if (y > ty1) ty1 = y; break; }
   const tth = Math.max(4, ty1 - ty0 + 1);
