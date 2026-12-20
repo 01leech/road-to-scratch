@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-zb';
+export const VERSION = '2026.12.20-zc';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');

@@ -52,5 +52,16 @@ cv = r.voteClub(['Wedge 56 (S)', '', 'nf Wess)']);
 ok(cv.club === '56°' && !cv.sure, 'one frame is never enough');
 cv = r.voteClub(['Wedge 56 (S)', 'Wedge 58 (S)', 'Wedge 56 (S)', 'Wedge 58 (S)']);
 ok(!cv.sure, 'a tie is not sure');
+// labels as an iPhone read them (owner's diagnostics): SPEED as BREED, CARRY as Caney, CLUB as "C1 JB", SMASH FAC. as SMASHEAG
+{
+  const rows = [[['HEIGHT'], ['Caney'], ['Tova'], ['C1', 'JB', 'BREED']], [['LAUNCH', 'ANG.'], ['ATTA', 'ANG.'], ['BADE', 'BF'], ['BALL', 'BREED']],
+    [['SMASHEAG'], ['DLUBRATI'], ['FACE', 'ANG'], ['LAUNCH', 'Din']], [['SIDE', 'SPIN'], ['FACE', 'TO', 'PAT']]];
+  const words = [];
+  rows.forEach((row, ri) => row.forEach((ws, ci) => { let x = 100 + ci * 140; for (const t of ws) { const w = t.length * 11; words.push({ text: t, x0: x, x1: x + w, y0: 1000 + ri * 125, y1: 1020 + ri * 125 }); x += w + 7; } }));
+  const f = r.matchLabels(words);
+  ok(Object.keys(f).length >= 11 && f.clubSpeed && f.carry && f.smash && f.ballSpeed && !f.path, 'iPhone misreads still place the labels: ' + Object.keys(f).length);
+  const g = r.fitGrid(f);
+  ok(g && Math.abs(g.cells.path.cx - (100 + 140 + 35)) < 30, 'and the grid fills in the one it missed');
+}
 console.log(fail ? `${fail} FAIL` : 'all ok');
 process.exit(fail ? 1 : 0);

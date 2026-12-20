@@ -22,8 +22,16 @@ function lev(a, b) {
   return d[a.length][b.length];
 }
 const DIGIT_AS = { 0: 'O', 1: 'I', 5: 'S', 6: 'G', 8: 'B' }; // digits OCR reads in place of letters
-const like = (w, target) => { const t = w.replace(/[0-9]/g, d => DIGIT_AS[d] || '').replace(/[^A-Z]/g, ''); return t && (t === target || (target.length >= 4 && lev(t, target) <= 1) || (target.length >= 6 && lev(t, target) <= 2) || (target.length === 3 && t.length === 3 && t.slice(0, 2) === target.slice(0, 2))); };
+const close = (t, target) => t && (t === target || (target.length >= 4 && lev(t, target) <= 1) || (target.length >= 5 && lev(t, target) <= 2) || (target.length === 3 && t.length === 3 && t.slice(0, 2) === target.slice(0, 2)));
+// Misreads seen on an iPhone: SPEED as BREED, CARRY as CANEY, CLUB as "C1 JB" / "£3 UB" / "CUM" (1 read for L or I)
+const like = (w, target) => {
+  const raw = w.replace(/[^A-Z0-9]/g, ''), a = raw.replace(/[0-9]/g, d => DIGIT_AS[d] || ''), b = raw.replace(/1/g, 'L').replace(/[0-9]/g, d => DIGIT_AS[d] || '');
+  if (close(a, target) || close(b, target)) return true;
+  if (target === 'CLUB') return /^[A-Z0-9]{0,2}[UJ]B$/.test(raw) || /^C[LI1][A-Z]{0,1}B?$/.test(raw);
+  return false;
+};
 
+const UNIQUE_FIRST = new Set(['BACK', 'BALL', 'SMASH', 'SIDE', 'ATTACK']);
 // words: [{ text, x0, y0, x1, y1 }] from the label pass. Returns { key: { cx, cy, h } } for each label found.
 export function matchLabels(words) {
   const ws = words.map(w => ({ ...w, t: String(w.text).toUpperCase(), h: w.y1 - w.y0 })).filter(w => w.h > 3 && /[A-Z]/.test(w.t));
@@ -31,13 +39,18 @@ export function matchLabels(words) {
   const parts = [];
   for (const w of ws) {
     const t = w.t.replace(/[^A-Z]/g, '');
-    const glued = [['TOPATH', ['TO', 'PATH']], ['SMASHFAC', ['SMASH', 'FAC']], ['CLUBSPEED', ['CLUB', 'SPEED']], ['BALLSPEED', ['BALL', 'SPEED']], ['BACKSPIN', ['BACK', 'SPIN']], ['SIDESPIN', ['SIDE', 'SPIN']], ['CLUBPATH', ['CLUB', 'PATH']], ['FACEANG', ['FACE', 'ANG']]].find(([g]) => t === g || (t.length > 6 && lev(t, g) <= 1));
+    const glued = [['TOPATH', ['TO', 'PATH']], ['SMASHFAC', ['SMASH', 'FAC']], ['CLUBSPEED', ['CLUB', 'SPEED']], ['BALLSPEED', ['BALL', 'SPEED']], ['BACKSPIN', ['BACK', 'SPIN']], ['SIDESPIN', ['SIDE', 'SPIN']], ['CLUBPATH', ['CLUB', 'PATH']], ['FACEANG', ['FACE', 'ANG']]].find(([g]) => t === g || (t.length > 6 && lev(t, g) <= (g.length >= 8 ? 2 : 1)));
     if (glued) { const n = glued[1].length; glued[1].forEach((p, i) => parts.push({ ...w, t: p, x0: w.x0 + (w.x1 - w.x0) * i / n, x1: w.x0 + (w.x1 - w.x0) * (i + 1) / n })); }
     else parts.push(w);
   }
+  // a word OCR split in two ("C1 JB"): also try each word joined with the next one on its line
+  const pairs = [];
+  for (const w of parts) { const nx = parts.find(o => o !== w && o.x0 > w.x0 && o.x0 - w.x1 < w.h * 0.9 && Math.abs((o.y0 + o.y1) / 2 - (w.y0 + w.y1) / 2) < w.h * 0.5); if (nx && (w.t + nx.t).replace(/[^A-Z0-9]/g, '').length <= 6) pairs.push({ ...w, t: w.t + nx.t, x1: nx.x1, y0: Math.min(w.y0, nx.y0), y1: Math.max(w.y1, nx.y1), of: [w, nx] }); }
+  parts.push(...pairs);
+  const use = w => { w.used = true; (w.of || []).forEach(o => { o.used = true; }); parts.forEach(p => { if (p.of && p.of.some(o => o.used)) p.used = true; }); };
   const found = {};
   for (const f of [...FIELDS].sort((a, b) => b.words.length - a.words.length)) {
-    let best = null;
+    let best = null, part = null;
     for (const w of parts) {
       if (w.used || !like(w.t, f.words[0])) continue;
       const seq = [w]; let last = w;
@@ -45,11 +58,19 @@ export function matchLabels(words) {
         const nx = parts.find(o => !o.used && o !== last && like(o.t, want) && o.x0 > last.x0 && o.x0 - last.x1 < last.h * 2.5 && Math.abs((o.y0 + o.y1) / 2 - (last.y0 + last.y1) / 2) < last.h * 0.8);
         if (!nx) break; seq.push(nx); last = nx;
       }
-      if (seq.length !== f.words.length) continue;
+      if (seq.length !== f.words.length) { if (UNIQUE_FIRST.has(f.words[0]) && !part) part = seq.slice(0, 1); continue; }
       if (!best) best = seq;
     }
+    // only the first word, when no other label starts with it (BACK, BALL, SMASH, SIDE, ATTACK): the middle of the
+    // label is estimated from the word's letter width
+    if (!best && part) {
+      const w = part[0], chars = f.words.join(' ').length, per = (w.x1 - w.x0) / Math.max(1, f.words[0].length);
+      use(w);
+      found[f.key] = { cx: w.x0 + per * chars / 2, cy: (w.y0 + w.y1) / 2, h: w.h, w: per * chars, partial: true };
+      continue;
+    }
     if (!best) continue;
-    best.forEach(w => { w.used = true; });
+    best.forEach(use);
     const x0 = Math.min(...best.map(w => w.x0)), x1 = Math.max(...best.map(w => w.x1)), y0 = Math.min(...best.map(w => w.y0)), y1 = Math.max(...best.map(w => w.y1));
     found[f.key] = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(...best.map(w => w.h)), w: x1 - x0 };
   }
@@ -169,10 +190,9 @@ const linesOf = data => {
 // The scale is capped so the image stays under ~3 megapixels: a whole 1080p frame at 2x (8 MP) is too much for
 // the text reader on an iPhone, which then fails without an error.
 const LK_MAX = 2, MASK_PX = 3e6;
-const maskScale = (w, h) => Math.max(0.6, Math.min(LK_MAX, Math.sqrt(MASK_PX / Math.max(1, w * h))));
-function labelMask(src, region) {
+function labelMask(src, region, maxK = LK_MAX) {
   const [rx, ry, rw, rh] = region || [0, 0, src.width, src.height];
-  const LK = maskScale(rw, rh);
+  const LK = Math.min(maxK, Math.max(0.6, Math.sqrt(MASK_PX / Math.max(1, rw * rh))));
   const c = OffscreenCanvasOr(rw * LK, rh * LK), g = c.getContext('2d', { willReadFrequently: true }); c.lk = LK;
   g.drawImage(src, rx, ry, rw, rh, 0, 0, c.width, c.height);
   const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
@@ -265,7 +285,7 @@ export async function readGrid(canvas, region) {
   // where to look: the given region; else the orange-on-blue block, then the top and bottom halves of the frame
   // (each small enough for an iPhone), keeping the best
   const W = canvas.width, H = canvas.height;
-  const regions = region ? [region] : [orangeBox(canvas), [0, Math.round(H * 0.4), W, Math.round(H * 0.6)], [0, 0, W, Math.round(H * 0.6)]].filter(Boolean);
+  const regions = region ? [region] : [globalThis.__noBox ? [0, 0, W, H] : orangeBox(canvas), [0, Math.round(H * 0.4), W, Math.round(H * 0.6)], [0, 0, W, Math.round(H * 0.6)]].filter(Boolean);
   let best = null;
   for (const reg of regions) {
     const [rx, ry] = reg;
@@ -277,6 +297,26 @@ export async function readGrid(canvas, region) {
     tries.push({ region: reg, lk: +LK.toFixed(2), words: words.length, labels: n, sample: words.slice(0, 12).map(x => x.text).join(' ') });
     if (!best || n > best.n) best = { n, found };
     if (n >= 8) break;
+  }
+  // a few labels found but not enough: they place the panel, so read just the panel again, larger
+  if (!region && best && best.n >= 3 && best.n < 8) {
+    const g0 = fitGrid(best.found);
+    if (g0) {
+      const at = (c, r) => [g0.gx[0] * c + g0.gx[1] * r + g0.gx[2], g0.gy[0] * c + g0.gy[1] * r + g0.gy[2]];
+      const pts = [at(-0.7, -0.6), at(3.7, -0.6), at(-0.7, 3.5), at(3.7, 3.5)];
+      const x0 = Math.max(0, Math.min(...pts.map(p => p[0]))), x1 = Math.min(W, Math.max(...pts.map(p => p[0])));
+      const y0 = Math.max(0, Math.min(...pts.map(p => p[1]))), y1 = Math.min(H, Math.max(...pts.map(p => p[1])));
+      if (x1 - x0 > 50 && y1 - y0 > 50 && (x1 - x0) * (y1 - y0) < W * H * 0.6) {
+        const reg = [x0, y0, x1 - x0, y1 - y0].map(Math.round), [rx, ry] = reg;
+        const mask = labelMask(canvas, reg, 3), LK = mask.lk;
+        const lab = await w.recognize(mask, {}, { blocks: true, text: false }).finally(() => freeCanvas(mask));
+        const words = wordsOf(lab.data);
+        const found = matchLabels(words.map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
+        const n = Object.keys(found).length;
+        tries.push({ region: reg, lk: +LK.toFixed(2), words: words.length, labels: n, sample: words.slice(0, 12).map(x => x.text).join(' '), second: true });
+        if (n > best.n) best = { n, found };
+      }
+    }
   }
   readGrid.last = { size: [W, H], tries };
   if (!best || best.n < 5) return null;
