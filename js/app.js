@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-v';
+export const VERSION = '2026.12.20-w';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -31,6 +31,7 @@ let sessions = [];
 let rangeSessions = [];
 let driveCfg = null; // { clientId, folderId, folderName, token, exp, done:{fileId:{at,session,club}}, hidden:{fileId:1} }: Google Drive videos (token stays on this device, never in backups)
 const CLUB_LIST = ['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'];
+let runLog = []; // what happened to each video in the last analysis (for "Copy details for Claude"); kept in kv lastRun
 let rxPending = []; // shot numbers read from videos of the RangeX screen, waiting for the user to check them (kv rxPending)
 let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
@@ -48,6 +49,8 @@ async function boot() {
     syncCfg = (await store.get('kv', 'sync')) || null;
     driveCfg = (await store.get('kv', 'drive')) || null;
     rxPending = (await store.get('kv', 'rxPending')) || [];
+    const lr = await store.get('kv', 'lastRun');
+    if (lr?.videos?.length && Date.now() - lr.at < 3 * 86400000) { runLog = lr.videos; Object.assign(job, { title: 'Last analysis', text: new Date(lr.at).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ` · app ${lr.version}`, p: 1 }); }
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
   await driveReturn();
   // start swing animations whenever a screen adds them (they only run while on screen)
@@ -108,7 +111,7 @@ function renderAnalyze() {
   <section class="card" id="rxCard" hidden></section>
   <section class="card" id="job" hidden>
     <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
-    <button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
+    <ul class="runlog small" id="jobLog" hidden></ul><button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
   </section>
   <section class="card">
     <h3>Settings for this video</h3>
@@ -147,7 +150,7 @@ function renderAnalyze() {
   });
   if (driveReady()) drawDrive();
   drawRx();
-  if (busy) paintJob();
+  if (busy || runLog.length) paintJob();
 }
 
 function paintJob() {
@@ -157,13 +160,23 @@ function paintJob() {
   const bar = $('#jobP'); bar.style.width = (job.p * 100).toFixed(1) + '%';
   card.querySelector('.progress').classList.toggle('wait', job.wait);
   $('#cancel').hidden = !busy;
-  const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag;
+  const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag && !(runLog.length && !busy);
+  const l = $('#jobLog'); if (l) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); l.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}</li>`).join(''); }
+}
+// One line per video for the finished card.
+function runLine(x) {
+  const n = x.video;
+  if (x.error) return `${n}: stopped (${x.error})`;
+  if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
+  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}`;
+  if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
+  return `${n}: not finished`;
 }
 
 async function diagText() {
   const { diag } = await import('./pose.js');
   return JSON.stringify({ version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
-    card: { title: job.title, text: job.text }, ...diag });
+    card: { title: job.title, text: job.text }, run: runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null)), ...diag });
 }
 
 // Cancel always frees the app, even if a step is stuck and never answers.
@@ -175,6 +188,7 @@ function cancelRun() {
 }
 
 async function run(files, opts = {}) {
+  if (!opts.keepLog) runLog = [];
   const club = opts.club || settings.club;
   if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); toast('An analysis is still running. Cancel it to start a new one.'); return 'busy'; }
   const me = busy = new AbortController();
@@ -182,7 +196,7 @@ async function run(files, opts = {}) {
   Object.assign(job, { title: opts.title || (files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing'), text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false });
   paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const setT = t => { if (!live()) return; job.title = t; paintJob(); };
-  const doneUI = (diag = true) => { clearInterval(job.watch); job.showDiag = diag; const c = $('#cancel'); if (c) c.hidden = true; const d = $('#diagCopy'); if (d) d.hidden = !diag; };
+  const doneUI = (diag = true) => { clearInterval(job.watch); job.showDiag = diag; setTimeout(paintJob, 0); const c = $('#cancel'); if (c) c.hidden = true; const d = $('#diagCopy'); if (d) d.hidden = !diag; };
   const status = (t, p) => {
     if (!live()) return;
     job.text = t; job.last = Date.now();
@@ -213,10 +227,14 @@ async function run(files, opts = {}) {
       status('Opening the video…');
       const v = await openVideo(file);
       if (!live()) { closeVideo(v); return 'cancelled'; }
-      if (await looksLikeScreen(v, seek)) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
+      const lg = { video: file.name || `video ${ci + 1}`, mb: file.size ? +(file.size / 1e6).toFixed(1) : null, s: +(v.duration || 0).toFixed(1), px: `${v.videoWidth}x${v.videoHeight}`, picked: club };
+      runLog.push(lg);
+      const scr = await looksLikeScreen(v, seek); lg.screen = scr.at;
+      if (scr.yes) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
         status('Reading the shot numbers…', 0);
         const rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
         if (!live()) { closeVideo(v); return 'cancelled'; }
+        lg.rx = rx ? { frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
           const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
@@ -226,16 +244,17 @@ async function run(files, opts = {}) {
           if (/^\d{2}°$/.test(fromScreen)) settings.rxWedge = fromScreen; else if (/H$/.test(fromScreen)) settings.rxHybrid = fromScreen;
           const shotClub = fromScreen || imp.normClub(rxClubGuess(club));
           const listClub = fromScreen ? listClubOf(fromScreen) : club;
+          lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? 'screen' : 'picked';
           if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
           // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
           let shotRec = null;
           if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
             shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres: settings.rxMetres !== false, date: imp.dayKey(when) });
             const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
-            rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added;
+            rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
           } else {
             rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres: settings.rxMetres !== false, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
-            await saveKV('rxPending', rxPending); readShots++;
+            await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
           }
           // the swing itself, from RangeX's two replays on the screen (filmed at x1:4, so time runs 4x slower)
           let videoKey = null;
@@ -248,6 +267,7 @@ async function run(files, opts = {}) {
             const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, maxFps: 15, crop, onProgress: (t, p) => status(`Tracking the ${what} replay: ` + String(t).replace(/^Tracking your body: /, ''), p), signal: me.signal });
             if (!live()) { closeVideo(v); return 'cancelled'; }
             const res = analyze(tr.frames, tr.fps * rx.speed, { view });
+            (lg.swings ||= {})[view] = res.swings.length;
             if (!res.swings.length) { simMissed.push(what); continue; }
             const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
             const ck = S.clips.length, key = `${S.id}:${ck}`;
@@ -272,10 +292,11 @@ async function run(files, opts = {}) {
       const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: me.signal });
       if (!live()) { closeVideo(v); return 'cancelled'; }
       const nDet = tr.frames.filter(Boolean).length;
+      lg.kind = 'swing video'; lg.body = +(nDet / (tr.frames.length || 1)).toFixed(2);
       session.detected = Math.max(session.detected || 0, nDet / (tr.frames.length || 1));
       status('Finding swings and measuring…', 1);
       const res = analyze(tr.frames, tr.fps, { view: settings.view });
-      session.view ||= res.view;
+      session.view ||= res.view; lg.swings = res.swings.length; if (!res.swings.length) lg.why = [...new Set((res.rejected || []).map(r => r.reason))].slice(0, 3);
       session.rejected.push(...(res.rejected || []).map(r => ({ ...r, clip: ci })));
       const key = `${id}:${ci}`;
       liveClips.set(key, file);
@@ -322,6 +343,7 @@ async function run(files, opts = {}) {
       if (settings.saveVideo) await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
+    saveKV('lastRun', { at: Date.now(), version: VERSION, videos: runLog });
     // sessions from the simulator's replays: one per video and camera angle
     let simLast = null;
     for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
@@ -357,6 +379,7 @@ async function run(files, opts = {}) {
     else toast('Analysis finished: open it from Progress.');
     return 'done:' + id;
   } catch (e) {
+    if (runLog.length) { runLog.at(-1).error = String(e && e.message || e); saveKV('lastRun', { at: Date.now(), version: VERSION, videos: runLog }); }
     if (!live()) return 'cancelled'; // cancelled: the card already says so
     console.error(e);
     if (e.name === 'AbortError') { status('Cancelled.', 0); setT('Cancelled'); }
@@ -779,20 +802,29 @@ function wireSync(after) {
 
 // ---------------- Shot numbers read from videos of the RangeX screen ----------------
 // Cheap look before the text reader: RangeX's shot panel is a large blue area with orange labels.
+// A video of the RangeX screen: a big blue panel with orange labels, at any of three moments (the shot panel may
+// only be up for part of the video). Returns { yes, at: [[t, blue, orange]] }.
 async function looksLikeScreen(v, seek) {
+  const at = [];
   try {
-    await seek(v, (v.duration || 0) * 0.5);
-    const c = document.createElement('canvas'); c.width = 216; c.height = 384;
-    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, c.width, c.height);
-    const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], gg = d[i + 1], b = d[i + 2];
-      if (b > 90 && b > r + 30 && b > gg + 10) blue++;
-      else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) orange++;
+    const W = v.videoWidth || 216, H = v.videoHeight || 384, k = 384 / Math.max(W, H);
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(W * k)); c.height = Math.max(1, Math.round(H * k));
+    const g = c.getContext('2d', { willReadFrequently: true });
+    for (const f of [0.5, 0.8, 0.25]) {
+      const t = (v.duration || 0) * f;
+      await seek(v, t); g.drawImage(v, 0, 0, c.width, c.height);
+      const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], gg = d[i + 1], b = d[i + 2];
+        if (b > 90 && b > r + 30 && b > gg + 10) blue++;
+        else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) orange++;
+      }
+      const n = d.length / 4;
+      at.push([+t.toFixed(1), +(blue / n).toFixed(3), +(orange / n).toFixed(4)]);
+      if (blue / n > 0.08 && orange / n > 0.003) return { yes: true, at };
     }
-    const n = d.length / 4;
-    return blue / n > 0.08 && orange / n > 0.003;
-  } catch { return false; }
+  } catch (e) { at.push(['error', String(e && e.message || e)]); }
+  return { yes: false, at };
 }
 // A club read off the RangeX screen (practice names: 56°, 7i, 3W, 4H, PW, Driver) -> the swing list's names.
 function listClubOf(c) {
@@ -988,7 +1020,7 @@ async function driveAnalyse(chosen) {
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi], token = driveCfg.token;
     const files = g.items.map(f => ({ name: f.name, date: f.created, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
-    const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '' });
+    const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '', keepLog: gi > 0 });
     if (res === 'busy') return;
     if (res === 'cancelled' || res === 'error') break;
     const sid = res.startsWith('done:') ? res.slice(5) : null;
