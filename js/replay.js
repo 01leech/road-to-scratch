@@ -154,8 +154,12 @@ export function mountReplay(root, ctx) {
   </div>`;
   const $ = s => root.querySelector(s);
   const vEl = $('video'); vEl.replaceWith(v); v.className = ''; v.muted = true; v.playsInline = true; v.loop = false;
+  // a replay filmed off the simulator's screen: show only that window of the video, following the phone's movement
+  const cropAt = clip.crop || null, ts = clip.timeScale || 1;
+  if (cropAt) v.style.visibility = 'hidden';
+  const drawVid = (g, x, y, w, h) => { if (cropAt) { const [cx, cy, cw, ch] = cropAt(v.currentTime); g.drawImage(v, cx, cy, cw, ch, x, y, w, h); } else g.drawImage(v, x, y, w, h); };
   const ov = $('.rp-ov'), og = ov.getContext('2d'), st = $('.rp-st'), sg = st.getContext('2d');
-  let mode = 'guided', speeds = [0.25, 0.5, 1], spd = 0, cutout = false, phase = 'setup', holdUntil = 0, nextStop = 0, lastT = -1, alive = true;
+  let mode = 'guided', speeds = [0.25, 0.5, 1].map(x => x * ts), spd = 0, cutout = false, phase = 'setup', holdUntil = 0, nextStop = 0, lastT = -1, alive = true;
   const stops = PHASES.map(([k]) => k);
 
   // studio crop: the golfer plus the club path, from the whole swing
@@ -217,6 +221,7 @@ export function mountReplay(root, ctx) {
     // left: video overlay
     const d = fit(ov), sc = ov.width / clip.w;
     og.clearRect(0, 0, ov.width, ov.height);
+    if (cropAt && v.readyState >= 2) drawVid(og, 0, 0, ov.width, ov.height);
     const f = frames[i];
     if (f) {
       ctx.drawPath(og, sw.handPath, sc, i - sw.address);
@@ -231,7 +236,7 @@ export function mountReplay(root, ctx) {
     ser.forEach((dd, j) => { const el = root.querySelector('#rpv' + j); if (el) el.textContent = fmtVal(dd, dd.values[Math.max(0, Math.min(n - 1, k))]); });
     const hx = n ? (k / Math.max(1, n - 1)) * 1000 : 0, hl = root.querySelector('#rpHeadL'), hb = root.querySelector('#rpHead2');
     if (hl) { hl.setAttribute('x1', hx); hl.setAttribute('x2', hx); hb.setAttribute('x', hx - 7); }
-    $('#rpTime').textContent = `${Math.max(0, t - t0).toFixed(2)} s`;
+    $('#rpTime').textContent = `${(Math.max(0, t - t0) / ts).toFixed(2)} s`;
     // cut-out studio (only while it is the view on screen)
     if (cutout) {
       const d2 = fit(st), W = st.width, H = st.height;
@@ -245,7 +250,7 @@ export function mountReplay(root, ctx) {
       const m = hasMask && ctx.masks.rle[i];
       if ((m || f) && v.readyState >= 2) {
         cutC.width = W; cutC.height = H;
-        cg.drawImage(v, ox, oy, clip.w * s, clip.h * s);
+        drawVid(cg, ox, oy, clip.w * s, clip.h * s);
         cg.globalCompositeOperation = 'destination-in';
         if (m) { // stored outline from segmentation
           if (maskIdx !== i) { maskC.width = ctx.masks.w; maskC.height = ctx.masks.h; mg.putImageData(ctx.maskImage(m, ctx.masks.w, ctx.masks.h), 0, 0); maskIdx = i; }
@@ -283,7 +288,7 @@ export function mountReplay(root, ctx) {
   // controls
   $('#rpPlay').addEventListener('click', () => { if (v.paused) { holdUntil = 0; $('.rp-inset').hidden = true; if (v.currentTime >= t1 - 0.02) { v.currentTime = t0; nextStop = 0; } v.play().catch(() => {}); } else { v.pause(); holdUntil = 0; } setPlayIcon(); });
   $('#rpPh').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const ph = b.dataset.k; v.pause(); holdUntil = 0; v.currentTime = tf(stopF[ph]); showCoach(ph); showInset(ph); nextStop = stops.indexOf(ph) + 1; setPlayIcon(); });
-  $('#rpSpd').addEventListener('click', () => { spd = (spd + 1) % speeds.length; v.playbackRate = speeds[spd]; $('#rpSpd').textContent = ['¼×', '½×', '1×'][spd]; });
+  $('#rpSpd').addEventListener('click', () => { spd = (spd + 1) % speeds.length; try { v.playbackRate = speeds[spd]; } catch {} $('#rpSpd').textContent = ['¼×', '½×', '1×'][spd]; });
   $('#rpSnd').addEventListener('click', () => { v.muted = !v.muted; $('#rpSnd').textContent = v.muted ? 'Sound off' : 'Sound on'; });
   $('#rpMode').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; mode = b.dataset.m; root.querySelectorAll('#rpMode button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); holdUntil = 0; $('.rp-inset').hidden = true; nextStop = stops.findIndex(k => stopF[k] > Math.round(v.currentTime * fps)); if (nextStop < 0) nextStop = stops.length; if (v.paused) v.play().catch(() => {}); });
   const bv = $('#rpView');

@@ -74,7 +74,7 @@ export function fitGrid(found) {
   const hs = Object.values(found).map(f => f.h).sort((a, b) => a - b), h = hs[hs.length >> 1];
   const cells = {};
   for (const f of FIELDS) { const [x, y] = at(f.col, f.row); cells[f.key] = found[f.key] ? { ...found[f.key], h } : { cx: x, cy: y, h, guessed: true }; }
-  return { cells, colStep, rowStep, angle: Math.atan2(gy[0], gx[0]), h };
+  return { cells, colStep, rowStep, angle: Math.atan2(gy[0], gx[0]), h, gx, gy };
 }
 
 // "397" -> 39.7 (the decimal point often drops out; RangeX shows a fixed number of decimals per field), "5.0L" -> -5.0.
@@ -223,7 +223,7 @@ function otsu(vals) {
 
 // Read one frame (a canvas). Returns { grid, readings } or null when there is no RangeX shot panel in it.
 // region: where the panel was in the last frame, to read less of the picture.
-export async function readFrame(canvas, region) {
+export async function readGrid(canvas, region) {
   const w = await engine();
   await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '', user_defined_dpi: '300' });
   const [rx, ry] = region || [0, 0];
@@ -231,7 +231,13 @@ export async function readFrame(canvas, region) {
   const found = matchLabels(wordsOf(lab.data).map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
   if (Object.keys(found).length < 5) return null;
   const grid = fitGrid(found);
-  if (!grid) return null;
+  return grid ? { grid, found } : null;
+}
+export async function readFrame(canvas, region) {
+  const w = await engine();
+  const gf = await readGrid(canvas, region);
+  if (!gf) return null;
+  const { grid, found } = gf;
   const { sheet, keys } = valueSheet(canvas, grid);
   await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789.-LR' });
   const val = await w.recognize(sheet, {}, { blocks: true, text: false });
@@ -266,7 +272,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
   const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
-  const readings = []; let pic = null, misses = 0, region = null;
+  const readings = [], track = []; let pic = null, misses = 0, region = null, club = '', speed = 0;
   for (let i = 0; i < times.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     onProgress(i / times.length);
@@ -277,12 +283,94 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
     if (!r) { if (++misses >= 2 && !readings.length) return null; continue; }
     region = panelBox(canvas, r.grid, 0.5);
     readings.push(r.readings);
-    pic ||= panelPicture(canvas, r.grid);
+    track.push([times[i], r.grid.gx, r.grid.gy]);
+    if (!pic) { pic = panelPicture(canvas, r.grid); speed = playSpeed(await readText(canvas, r.grid, SPEED_BOX, 'x1:248')); }
     if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure)) break; }
   }
+  if (!readings.length) { onProgress(1); return null; }
+  // where the screen is through the whole video (the phone moves), for cutting the replay out of it
+  if (track.length) for (let t = 0.2; t < dur; t += 0.8) {
+    if (track.some(k => Math.abs(k[0] - t) < 0.4)) continue;
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    await seek(v, t); g.drawImage(v, 0, 0, canvas.width, canvas.height);
+    const gf = await readGrid(canvas, region).catch(() => null);
+    if (gf) track.push([t, gf.grid.gx, gf.grid.gy]);
+  }
   onProgress(1);
-  if (!readings.length) return null;
-  return { values: vote(readings), frames: readings.length, pic };
+  track.sort((a, b) => a[0] - b[0]);
+  const sc = 1 / s; // back to the video's own pixels
+  return { values: vote(readings), frames: readings.length, pic, club: clubFromScreen(club), clubText: club, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+}
+
+// The club name ("Wedge 56 (S)") at the top left and the replay speed ("x1:4") under the front replay, in grid units.
+const CLUB_BOX = [-1.5, -0.05, -6.4, -5.9], SPEED_BOX = [-1.55, -0.8, -1.0, -0.62];
+async function readText(canvas, grid, [c0, c1, r0, r1], whitelist) {
+  const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
+  const pts = [at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1)];
+  const x0 = Math.max(0, Math.min(...pts.map(p => p[0]))), x1 = Math.min(canvas.width, Math.max(...pts.map(p => p[0])));
+  const y0 = Math.max(0, Math.min(...pts.map(p => p[1]))), y1 = Math.min(canvas.height, Math.max(...pts.map(p => p[1])));
+  if (x1 - x0 < 4 || y1 - y0 < 4) return '';
+  const k = 3, c = OffscreenCanvasOr((x1 - x0) * k + 20, (y1 - y0) * k + 20), g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 10, 10, (x1 - x0) * k, (y1 - y0) * k);
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data, vals = [];
+  for (let p = 0; p < d.length; p += 4) vals.push(Math.min(d[p], d[p + 1], d[p + 2]));
+  const thr = Math.max(otsu(vals), 110);
+  for (let p = 0, q = 0; p < d.length; p += 4, q++) { const x = q % c.width, y = Math.floor(q / c.width), pad = x < 10 || y < 10 || x >= c.width - 10 || y >= c.height - 10; d[p] = d[p + 1] = d[p + 2] = !pad && vals[q] > thr ? 0 : 255; }
+  g.putImageData(im, 0, 0);
+  const w = await engine();
+  await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: whitelist });
+  const r = await w.recognize(c).catch(() => null);
+  return r ? r.data.text.trim() : '';
+}
+export function playSpeed(t) { const m = String(t || '').match(/1\s*:\s*([248])/); return m ? +m[1] : 0; }
+// RangeX's club names -> the app's ("Wedge 56 (S)" -> 56°, "Iron 7" -> 7i, "Driver"). '' when unreadable.
+export function clubFromScreen(t) {
+  const s = String(t || '').toLowerCase().replace(/[()]/g, ' ');
+  let m;
+  if (/driver/.test(s)) return 'Driver';
+  if ((m = s.match(/wedge\s*(\d{2})/) || s.match(/(\d{2})\s*(?:°|deg)?\s*wedge/))) return m[1] + '°';
+  if (/\bpw\b|pitching/.test(s)) return 'PW';
+  if (/\bsw\b|sand/.test(s)) return 'SW';
+  if ((m = s.match(/iron\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*iron/) || s.match(/\b(\d)\s*i\b/))) return m[1] + 'i';
+  if ((m = s.match(/wood\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*wood/) || s.match(/\b(\d)\s*w\b/))) return m[1] + 'W';
+  if ((m = s.match(/(?:hybrid|utility)\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*(?:hybrid|utility|h)\b/))) return m[1] + 'H';
+  return '';
+}
+
+// The two replays above the shot panel, in grid units (columns, rows of the label grid): RangeX's front camera
+// (face on) and back camera (down the line).
+export const PANES = { front: { c: [-1.22, 1.3], r: [-5.02, -1.32], view: 'fo' }, back: { c: [1.8, 4.25], r: [-4.85, -1.42], view: 'dtl' } };
+// t -> [x, y, w, h] of a replay in the video, following the screen as the phone moves; the size stays fixed.
+export function paneCrop(track, pane, vw, vh) {
+  const P = PANES[pane];
+  const rect = ([, gx, gy]) => {
+    const at = (c, r) => [gx[0] * c + gx[1] * r + gx[2], gy[0] * c + gy[1] * r + gy[2]];
+    const pts = [at(P.c[0], P.r[0]), at(P.c[1], P.r[0]), at(P.c[0], P.r[1]), at(P.c[1], P.r[1])];
+    const x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0])), y0 = Math.min(...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]));
+    return [(x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0];
+  };
+  const rs = track.map(k => [k[0], ...rect(k)]);
+  const med = i => rs.map(r => r[i]).sort((a, b) => a - b)[rs.length >> 1];
+  const w = Math.round(med(3)), h = Math.round(med(4));
+  const fn = t => {
+    let a = rs[0], b = rs[rs.length - 1];
+    for (let i = 0; i < rs.length - 1; i++) if (rs[i][0] <= t && rs[i + 1][0] >= t) { a = rs[i]; b = rs[i + 1]; break; }
+    const q = b[0] > a[0] ? Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0]))) : 0;
+    const cx = a[1] + (b[1] - a[1]) * q, cy = a[2] + (b[2] - a[2]) * q;
+    return [Math.round(Math.max(0, Math.min(vw - w, cx - w / 2))), Math.round(Math.max(0, Math.min(vh - h, cy - h / 2))), w, h];
+  };
+  fn.keys = rs.map(r => [r[0], ...fn(r[0])]); // stored with the clip, so the replay can cut the same window
+  return fn;
+}
+// A stored window list -> the same t -> [x, y, w, h] function.
+export function cropFromKeys(keys) {
+  return t => {
+    let a = keys[0], b = keys[keys.length - 1];
+    for (let i = 0; i < keys.length - 1; i++) if (keys[i][0] <= t && keys[i + 1][0] >= t) { a = keys[i]; b = keys[i + 1]; break; }
+    const q = b[0] > a[0] ? Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0]))) : 0;
+    return [Math.round(a[1] + (b[1] - a[1]) * q), Math.round(a[2] + (b[2] - a[2]) * q), a[3], a[4]];
+  };
 }
 
 // A photo or screenshot of the screen.

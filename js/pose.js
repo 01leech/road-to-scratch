@@ -103,13 +103,16 @@ export const seek = (v, t) => new Promise(res => {
 });
 
 // Run pose on every frame (capped at maxFps). Returns { frames, fps, width, height, duration }.
-export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress = () => {}, signal } = {}) {
+// crop: t -> [x, y, w, h], a moving window of the video (a replay on a screen filmed by hand); w and h must stay
+// the same. Landmarks are then in the window's pixels, so the phone's shake doesn't show up as body movement.
+export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress = () => {}, signal, crop = null } = {}) {
   let lm = await loadModel(quality, onProgress);
   onProgress('Checking the frame rate…'); diag.step = 'frame rate';
   const srcFps = await estimateFps(v); diag.srcFps = srcFps;
   const fps = Math.min(srcFps, quality === 'heavy' ? Math.max(maxFps, 120) : maxFps);
-  const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
-  const W = Math.round(v.videoWidth * scale), H = Math.round(v.videoHeight * scale);
+  const box0 = crop ? crop(0) : null, VW = box0 ? box0[2] : v.videoWidth, VH = box0 ? box0[3] : v.videoHeight;
+  const scale = Math.min(crop ? 2 : 1, 720 / Math.max(VW, VH));
+  const W = Math.round(VW * scale), H = Math.round(VH * scale);
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d', { willReadFrequently: true });
   const n = Math.floor(v.duration * fps);
@@ -120,8 +123,10 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
   let found = 0, tsOff = 0, restarted = false;
   for (let i = 0; i < n; i++) {
     if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-    if (!(await seek(v, Math.min(v.duration - 0.001, (i + 0.5) / fps)))) diag.seekTimeouts++;
-    g.drawImage(v, 0, 0, W, H);
+    const tt = Math.min(v.duration - 0.001, (i + 0.5) / fps);
+    if (!(await seek(v, tt))) diag.seekTimeouts++;
+    if (crop) { const [cx, cy, cw, ch] = crop(tt); g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.drawImage(v, cx, cy, cw, ch, 0, 0, W, H); }
+    else g.drawImage(v, 0, 0, W, H);
     let r;
     try { r = lm.detectForVideo(c, tsOff + Math.round((i + 1) * 1000 / fps)); }
     catch (e) {
@@ -144,7 +149,7 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
     diag.done = i + 1; diag.found = found;
     if (r.landmarks && r.landmarks[0]) {
       const p = new Float32Array(99);
-      r.landmarks[0].forEach((q, k) => { p[k * 3] = q.x * v.videoWidth; p[k * 3 + 1] = q.y * v.videoHeight; p[k * 3 + 2] = q.visibility ?? 1; });
+      r.landmarks[0].forEach((q, k) => { p[k * 3] = q.x * VW; p[k * 3 + 1] = q.y * VH; p[k * 3 + 2] = q.visibility ?? 1; });
       let w = null;
       if (r.worldLandmarks && r.worldLandmarks[0]) {
         w = new Float32Array(12);
@@ -157,7 +162,7 @@ export async function trackVideo(v, { quality = 'full', maxFps = 60, onProgress 
       onProgress(`Tracking your body: frame ${i + 1} of ${n} · about ${Math.ceil(left)} s left`, (i + 1) / n);
     }
   }
-  return { frames, fps, width: v.videoWidth, height: v.videoHeight, duration: v.duration };
+  return { frames, fps, width: VW, height: VH, duration: v.duration };
 }
 
 // The golfer's outline for the frames in ranges ([start, end] pairs), for the replay's cut-out view.
@@ -221,12 +226,13 @@ export function maskImage(rle, w, h) { // -> ImageData (white inside, transparen
 }
 
 // Grab a still with the skeleton drawn, as a JPEG data URL.
-export async function grabFrame(v, t, pose, { width = 360, path = null } = {}) {
+export async function grabFrame(v, t, pose, { width = 360, path = null, crop = null } = {}) {
   await seek(v, t);
-  const s = width / v.videoWidth, c = document.createElement('canvas');
-  c.width = width; c.height = Math.round(v.videoHeight * s);
+  const box = crop ? crop(t) : [0, 0, v.videoWidth, v.videoHeight];
+  const s = width / box[2], c = document.createElement('canvas');
+  c.width = width; c.height = Math.round(box[3] * s);
   const g = c.getContext('2d');
-  g.drawImage(v, 0, 0, c.width, c.height);
+  g.drawImage(v, box[0], box[1], box[2], box[3], 0, 0, c.width, c.height);
   if (path) drawPath(g, path, s);
   if (pose) drawSkeleton(g, pose, s);
   return c.toDataURL('image/jpeg', 0.75);

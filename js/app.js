@@ -12,10 +12,11 @@ import * as shot from './shot.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 import { practiceReport, TARGETS } from './practice.js';
 import { gameVerdict } from './verdict.js';
+import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-r';
+export const VERSION = '2026.12.20-s';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -195,7 +196,8 @@ async function run(files, opts = {}) {
   }, 5000);
   const { openVideo, closeVideo, trackVideo, trackOutlines, grabFrame, seek } = await import('./pose.js');
   const id = uid();
-  let readShots = 0;
+  let readShots = 0, savedShots = 0;
+  const simSess = {}, simMissed = [];
   const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
@@ -217,9 +219,46 @@ async function run(files, opts = {}) {
         if (!live()) { closeVideo(v); return 'cancelled'; }
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
-          rxPending.push({ id: uid(), name: file.name, date: when, club: rxClubGuess(club), metres: settings.rxMetres !== false, vals: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v])), sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
-          await saveKV('rxPending', rxPending);
-          readShots++;
+          const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
+          const shotClub = imp.normClub(rxClubGuess(club)); // the club picked for the video (the club name on the screen is too small to read reliably); a wedge's loft is asked once, then remembered
+          // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
+          let shotRec = null;
+          if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
+            shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres: settings.rxMetres !== false, date: imp.dayKey(when) });
+            const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
+            rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added;
+          } else {
+            rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres: settings.rxMetres !== false, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+            await saveKV('rxPending', rxPending); readShots++;
+          }
+          // the swing itself, from RangeX's two replays on the screen (filmed at x1:4, so time runs 4x slower)
+          let videoKey = null;
+          for (const pane of ['back', 'front']) {
+            if (!rx.track.length) break;
+            const view = screen.PANES[pane].view;
+            const crop = screen.paneCrop(rx.track, pane, v.videoWidth, v.videoHeight);
+            const what = pane === 'back' ? 'down-the-line' : 'face-on';
+            status(`Tracking the ${what} replay…`, 0);
+            const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, maxFps: 15, crop, onProgress: (t, p) => status(`Tracking the ${what} replay: ` + String(t).replace(/^Tracking your body: /, ''), p), signal: me.signal });
+            if (!live()) { closeVideo(v); return 'cancelled'; }
+            const res = analyze(tr.frames, tr.fps * rx.speed, { view });
+            if (!res.swings.length) { simMissed.push(what); continue; }
+            const S = simSess[view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
+            const ck = S.clips.length, key = `${S.id}:${ck}`;
+            liveClips.set(key, file);
+            if (settings.saveVideo && !videoKey) { await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.')); videoKey = key; }
+            S.clips.push({ key, videoKey: videoKey || key, name: file.name, fps: tr.fps, timeScale: rx.speed, w: tr.width, h: tr.height, duration: tr.duration, view, pane, crop: crop.keys });
+            S.rx.push(shotRec || screen.toShot(vals, { club: imp.normClub(shotClub || club), metres: settings.rxMetres !== false }));
+            for (const sw of res.swings) {
+              sw.clip = ck; sw.practice = false; sw.shot = { hit: true, by: 'sim' }; sw.rx = S.rx.length - 1;
+              const shots = {};
+              status('Saving key positions…');
+              for (const k of ['address', 'top', 'impact', 'finish']) shots[k] = await grabFrame(v, (sw[k] + 0.5) / tr.fps, tr.frames[sw[k]], { width: 300, crop });
+              shots.path = await grabFrame(v, (sw.address + 0.5) / tr.fps, null, { width: 360, path: sw.handPath, crop });
+              S.swings.push({ ...sw, shots });
+            }
+            await store.put('poses', { fps: tr.fps, frames: store.packFrames(tr.frames) }, key);
+          }
           closeVideo(v);
           continue;
         }
@@ -277,12 +316,19 @@ async function run(files, opts = {}) {
       if (settings.saveVideo) await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
-    if (!session.swings.length && readShots) {
-      setT(readShots === 1 ? 'Shot numbers read' : `Shot numbers read from ${readShots} videos`);
-      status('Check them below, fix anything marked, then save.', 1); doneUI(false); busy = null;
-      if (opts.stay) return 'read';
-      drawRx(); $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return 'read';
+    // sessions from the simulator's replays: one per camera angle
+    let simLast = null;
+    for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
+    if (simLast || savedShots) sessions.sort((a, b) => b.date - a.date);
+    if (!session.swings.length && (simLast || readShots || savedShots)) {
+      const parts = [savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
+      setT(simLast ? 'Swing analysed' : readShots ? 'Shot numbers read' : 'Shot numbers saved');
+      status(parts.join(' ') || 'Done.', 1); doneUI(false); busy = null;
+      if (opts.stay) return simLast ? 'done:' + simLast : 'read';
+      drawRx();
+      if (simLast && (!location.hash || location.hash === '#analyze') && !readShots) location.hash = 'session-' + simLast;
+      else if (readShots) $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return simLast ? 'done:' + simLast : 'read';
     }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
@@ -362,7 +408,13 @@ async function renderSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
   const prev = sessions.find(x => x.view === s.view && x.date < s.date);
-  const prios = applyPractice(priorities(s.faults, stats, s.handed), practiceInsights(rangeSessions, s.handed).boosts);
+  // simulator sessions: the ball numbers from the same video, read together with the faults from both replays
+  const twin = s.sim ? sessions.find(x => x.sim && x !== s && x.view !== s.view && Math.abs(x.date - s.date) < 2000 && x.clips[0]?.name === s.clips[0]?.name) : null;
+  const ball = s.sim && s.rx?.length ? avgShot(s.rx) : null;
+  const simNotes = ball ? simInsights({ shot: ball, faults: [...s.faults, ...(twin?.faults || [])], views: [s.view, twin?.view].filter(Boolean), club: ball.club, handed: s.handed }) : [];
+  const boosts = { ...practiceInsights(rangeSessions, s.handed).boosts };
+  for (const n of simNotes) if (n.fault && n.tone === 'work' && s.faults.some(f => f.id === n.fault)) { const b = boosts[n.fault] = { score: (boosts[n.fault]?.score || 0) + 2, why: [...(boosts[n.fault]?.why || [])] }; b.why.push(`RangeX: ${n.title.toLowerCase()}`); }
+  const prios = applyPractice(priorities(s.faults, stats, s.handed), boosts);
   const top = prios[0];
   const S = s.summary;
   const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
@@ -391,6 +443,8 @@ async function renderSession(id) {
     <p><b>Measured:</b> ${esc(top.evidence)}</p>${top.why.length ? `<p><b>Course link:</b> ${esc(top.why.join('; '))}.</p>` : ''}
     <details><summary>Exactly how to fix it</summary>${fixHTML(top.id)}</details></section>`
     : '<section class="card prio"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
+
+  ${ball ? simCard(ball, simNotes, s, twin) : ''}
 
   <section class="card">
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">Watch your swing</h3>
@@ -422,7 +476,7 @@ async function renderSession(id) {
     ${lowN ? `<li>${lowN} of ${s.swingCount} swings were tracked with low confidence (hidden body parts, low frame rate or tracking gaps) and left out of the averages and diagnosis.</li>` : ''}
     ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
   </ul></section>` : ''}
-  <section class="card"><h3>What a single camera can't see</h3><p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
+  <section class="card"><h3>What a single camera can't see</h3>${s.sim ? '<p class="muted">This swing was measured from the simulator\'s replay filmed off its screen, so the body numbers are a little rougher than from your own tripod video. The club and ball numbers come straight from RangeX.</p>' : ''}<p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
     <div class="row"><button class="btn small" id="csv">Download numbers (CSV)</button><button class="btn small danger" id="del">Delete session</button></div></section>`;
 
   // key-position strip
@@ -476,11 +530,34 @@ async function renderSession(id) {
   mountPlayer(s, 0);
 }
 
+// Average of the simulator shots stored with a session (usually one per video).
+function avgShot(list) {
+  const out = { club: list[0].club };
+  for (const k of ['carry', 'total', 'height', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'launchDir', 'spin', 'spinAxis', 'attack', 'path', 'face', 'faceToPath']) {
+    const v = list.map(x => x[k]).filter(Number.isFinite);
+    if (v.length) out[k] = +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(k === 'smash' ? 2 : 1);
+  }
+  out.n = list.length;
+  return out;
+}
+const lrTxt = v => !Number.isFinite(v) ? '–' : v === 0 ? '0°' : `${Math.abs(v).toFixed(1)}° ${v < 0 ? 'L' : 'R'}`;
+function simCard(b, notes, s, twin) {
+  const cell = (label, val) => `<div class="kpi"><b>${val}</b><span>${esc(label)}</span></div>`;
+  const f = (v, d = 0, u = '') => Number.isFinite(v) ? v.toFixed(d) + u : '–';
+  return `<section class="card sim"><h3>Ball and body together</h3>
+    <p class="muted small">RangeX numbers for ${b.n > 1 ? `these ${b.n} shots (average)` : 'this shot'} · ${esc(b.club)}${twin ? ` · <a href="#session-${esc(twin.id)}">${twin.view === 'fo' ? 'face-on' : 'down-the-line'} analysis of the same swing</a>` : ''}</p>
+    <div class="kpis sim-k">${cell('Carry', f(b.carry, 0, ' yd'))}${cell('Ball speed', f(b.ballSpeed, 1, ' mph'))}${cell('Club speed', f(b.clubSpeed, 1, ' mph'))}${cell('Smash', f(b.smash, 2))}
+      ${cell('Attack', f(b.attack, 1, '°'))}${cell('Club path', esc(lrTxt(b.path)))}${cell('Face', esc(lrTxt(b.face)))}${cell('Face to path', esc(lrTxt(b.faceToPath)))}
+      ${cell('Launch', f(b.launch, 1, '°'))}${cell('Spin', f(b.spin, 0, ' rpm'))}</div>
+    ${notes.length ? `<div class="simnotes">${notes.map(n => `<div class="simnote ${n.tone}"><h4>${esc(n.title)}</h4><p>${esc(n.text)}</p>${n.check ? `<p class="small"><b>Check:</b> ${esc(n.check)}</p>` : ''}${n.fault && FAULTS[n.fault] ? `<details><summary>How to fix: ${esc(FAULTS[n.fault].name)}</summary>${fixHTML(n.fault)}</details>` : ''}</div>`).join('')}</div>` : ''}
+  </section>`;
+}
+
 // Video player with skeleton + hand-path overlay
 async function mountPlayer(s, swIdx) {
   const wrap = $('#playerWrap'); if (!wrap) return;
   const sw = s.swings[swIdx], clip = s.clips[sw.clip];
-  const file = liveClips.get(clip.key) || await store.get('videos', clip.key).catch(() => null);
+  const file = liveClips.get(clip.key) || await store.get('videos', clip.videoKey || clip.key).catch(() => null);
   if (!wrap.isConnected) return;
   if (!file) {
     wrap.innerHTML = sw.shots?.top ? `<p class="muted small">The video wasn't kept on this device, so here are the key frames.</p><div class="strip">${['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k}" src="${sw.shots[k]}"><figcaption>${k}</figcaption></figure>`).join('')}</div>` : '<p class="muted">Video not kept on this device.</p>';
@@ -497,7 +574,7 @@ async function mountPlayer(s, swIdx) {
   if (wrap._url) URL.revokeObjectURL(wrap._url);
   v.src = wrap._url = URL.createObjectURL(file);
   wrap._rp = mountReplay($('#rpRoot'), {
-    v, frames, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h }, view: s.view, handed: s.handed,
+    v, frames, masks: poseRec?.masks || null, sw, clip: { fps: clip.fps, w: clip.w, h: clip.h, crop: clip.crop ? screen.cropFromKeys(clip.crop) : null, timeScale: clip.timeScale || 1 }, view: s.view, handed: s.handed,
     faults: s.faults || [], FAULTS, esc, shots: sw.shots, drawSkeleton, drawPath, maskImage,
     ball: sw.shot?.ball ? [sw.shot.ball.x, sw.shot.ball.y] : null,
   });
