@@ -5,6 +5,7 @@ import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
 import * as repoSync from './sync.js';
 import * as gdrive from './drive.js';
+import * as screen from './screenread.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
 import * as shot from './shot.js';
@@ -14,7 +15,7 @@ import { gameVerdict } from './verdict.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.14-q';
+export const VERSION = '2026.12.20-r';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -29,6 +30,7 @@ let sessions = [];
 let rangeSessions = [];
 let driveCfg = null; // { clientId, folderId, folderName, token, exp, done:{fileId:{at,session,club}}, hidden:{fileId:1} }: Google Drive videos (token stays on this device, never in backups)
 const CLUB_LIST = ['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'];
+let rxPending = []; // shot numbers read from videos of the RangeX screen, waiting for the user to check them (kv rxPending)
 let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
@@ -44,6 +46,7 @@ async function boot() {
     rangeSessions = (await store.get('kv', 'range')) || [];
     syncCfg = (await store.get('kv', 'sync')) || null;
     driveCfg = (await store.get('kv', 'drive')) || null;
+    rxPending = (await store.get('kv', 'rxPending')) || [];
   } catch (e) { console.error(e); toast('Storage is unavailable: history will not be saved.'); }
   await driveReturn();
   // start swing animations whenever a screen adds them (they only run while on screen)
@@ -101,6 +104,7 @@ function renderAnalyze() {
     ${driveReady() ? '' : '<p class="small"><a href="#data" id="drvSetupLink">Analyse videos straight from a Google Drive folder</a></p>'}
   </section>
   ${driveReady() ? `<section class="card" id="drvCard"><h3>Google Drive · <span>${esc(driveCfg.folderName)}</span></h3><div id="drvList"></div></section>` : ''}
+  <section class="card" id="rxCard" hidden></section>
   <section class="card" id="job" hidden>
     <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
     <button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
@@ -141,6 +145,7 @@ function renderAnalyze() {
     catch { $('#jobS').textContent = t; toast('Select the text above and copy it.'); }
   });
   if (driveReady()) drawDrive();
+  drawRx();
   if (busy) paintJob();
 }
 
@@ -190,6 +195,7 @@ async function run(files, opts = {}) {
   }, 5000);
   const { openVideo, closeVideo, trackVideo, trackOutlines, grabFrame, seek } = await import('./pose.js');
   const id = uid();
+  let readShots = 0;
   const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
@@ -205,6 +211,19 @@ async function run(files, opts = {}) {
       status('Opening the video…');
       const v = await openVideo(file);
       if (!live()) { closeVideo(v); return 'cancelled'; }
+      if (await looksLikeScreen(v, seek)) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
+        status('Reading the shot numbers…', 0);
+        const rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
+        if (!live()) { closeVideo(v); return 'cancelled'; }
+        if (rx) {
+          const when = files[ci].date || file.lastModified || Date.now();
+          rxPending.push({ id: uid(), name: file.name, date: when, club: rxClubGuess(club), metres: settings.rxMetres !== false, vals: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v])), sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+          await saveKV('rxPending', rxPending);
+          readShots++;
+          closeVideo(v);
+          continue;
+        }
+      }
       const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: me.signal });
       if (!live()) { closeVideo(v); return 'cancelled'; }
       const nDet = tr.frames.filter(Boolean).length;
@@ -258,6 +277,13 @@ async function run(files, opts = {}) {
       if (settings.saveVideo) await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
+    if (!session.swings.length && readShots) {
+      setT(readShots === 1 ? 'Shot numbers read' : `Shot numbers read from ${readShots} videos`);
+      status('Check them below, fix anything marked, then save.', 1); doneUI(false); busy = null;
+      if (opts.stay) return 'read';
+      drawRx(); $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return 'read';
+    }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);
       if (session.detected !== undefined && session.detected < 0.1) { status('No person was detected in this video. Make sure your whole body is visible, well lit, and not too small in the frame.', 0); setT('No golfer found'); doneUI(); busy = null; return 'empty'; }
@@ -273,6 +299,7 @@ async function run(files, opts = {}) {
     sessions.unshift(session);
     busy = null; doneUI(false);
     if (opts.stay) return 'done:' + id;
+    if (readShots) { toast('Shot numbers are waiting for you to check on the Analyze tab.'); drawRx(); }
     if (!location.hash || location.hash === '#analyze') location.hash = 'session-' + id;
     else toast('Analysis finished: open it from Progress.');
     return 'done:' + id;
@@ -624,6 +651,97 @@ function wireSync(after) {
   });
 }
 
+
+// ---------------- Shot numbers read from videos of the RangeX screen ----------------
+// Cheap look before the text reader: RangeX's shot panel is a large blue area with orange labels.
+async function looksLikeScreen(v, seek) {
+  try {
+    await seek(v, (v.duration || 0) * 0.5);
+    const c = document.createElement('canvas'); c.width = 216; c.height = 384;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, c.width, c.height);
+    const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], gg = d[i + 1], b = d[i + 2];
+      if (b > 90 && b > r + 30 && b > gg + 10) blue++;
+      else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) orange++;
+    }
+    const n = d.length / 4;
+    return blue / n > 0.08 && orange / n > 0.003;
+  } catch { return false; }
+}
+// The Drive list's club names -> practice club names; for wedges, the loft typed last time.
+function rxClubGuess(club) {
+  const m = /^(\d)-(iron|wood)$/.exec(club);
+  if (m) return m[1] + (m[2] === 'iron' ? 'i' : 'W');
+  if (club === 'Wedge') return settings.rxWedge || '';
+  if (club === 'Hybrid') return settings.rxHybrid || '';
+  return club;
+}
+const RX_ROWS = [['carry', 'Carry', 'dist'], ['total', 'Total', 'dist'], ['height', 'Height', 'dist'], ['ballSpeed', 'Ball speed', 'mph'], ['clubSpeed', 'Club speed', 'mph'], ['smash', 'Smash factor', ''],
+  ['launch', 'Launch angle', '°'], ['attack', 'Attack angle', '°'], ['spin', 'Back spin', 'rpm'], ['path', 'Club path', '° L/R'], ['face', 'Face angle', '° L/R'], ['faceToPath', 'Face to path', '° L/R'],
+  ['launchDir', 'Launch direction', '° L/R'], ['sideSpin', 'Side spin', 'rpm L/R']];
+const rxShow = (k, v) => !Number.isFinite(v) ? '' : screen.SIGNED.has(k) ? (v === 0 ? '0' : Math.abs(v).toFixed(screen.FIELDS.find(f => f.key === k).dec) + (v < 0 ? 'L' : 'R')) : v.toFixed(screen.FIELDS.find(f => f.key === k).dec);
+// What the user typed: "5.0L", "5 L", "-5" (left), "1.5R", "39.7".
+function rxRead(k, t) {
+  t = String(t || '').trim().toUpperCase(); if (!t) return NaN;
+  const m = t.match(/^([+-]?\d+(?:[.,]\d+)?)\s*([LR])?$/); if (!m) return NaN;
+  let v = parseFloat(m[1].replace(',', '.'));
+  if (m[2] === 'L') v = -Math.abs(v); else if (m[2] === 'R') v = Math.abs(v);
+  return v;
+}
+function drawRx() {
+  const card = $('#rxCard'); if (!card) return;
+  card.hidden = !rxPending.length;
+  if (!rxPending.length) { card.innerHTML = ''; return; }
+  card.innerHTML = `<h3>Shot numbers from your videos</h3>
+    <p class="muted small">Read from the RangeX screen in each video. Check each against its picture and fix anything marked "check" or left empty, then save. They go to the Practice tab.</p>
+    <label class="f">Distances on the screen are in<select id="rxUnit"><option value="m">metres</option><option value="yd">yards</option></select></label>
+    ${rxPending.map((r, i) => `<div class="rxshot" data-i="${i}">
+      <p><b>${esc(r.name)}</b> <span class="muted small">${esc(new Date(r.date).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></p>
+      ${r.pic ? `<img class="rxpic" src="${esc(r.pic)}" alt="The shot numbers in the video">` : ''}
+      <div class="rxgrid"><label class="f">Club<input data-club value="${esc(r.club)}" placeholder="56, 7i, Driver" autocapitalize="off"></label>
+      ${RX_ROWS.map(([k, label, unit]) => { const v = r.vals[k], miss = !Number.isFinite(v), check = !miss && !r.sure[k];
+        return `<label class="f${miss || check ? ' rxwarn' : ''}"><span>${esc(label)}${miss ? ' <span class="tag bad">empty</span>' : check ? ' <span class="tag warn">check</span>' : ''}</span><input data-k="${k}" inputmode="decimal" value="${esc(rxShow(k, v))}" placeholder="${unit === 'dist' ? '' : esc(unit)}"></label>`; }).join('')}</div>
+      <div class="row"><button class="btn small primary" data-save>Save shot</button><button class="btn small ghost" data-drop>Discard</button></div>
+      <p class="small" data-out></p></div>`).join('')}
+    ${rxPending.length > 1 ? '<div class="row"><button class="btn primary" id="rxAll">Save all shots</button></div>' : ''}`;
+  $('#rxUnit').value = settings.rxMetres === false ? 'yd' : 'm';
+  $('#rxUnit').addEventListener('change', e => { settings.rxMetres = e.target.value === 'm'; saveKV('settings', settings); });
+  const collect = el => {
+    const r = rxPending[+el.dataset.i], vals = {};
+    el.querySelectorAll('[data-k]').forEach(inp => { const v = rxRead(inp.dataset.k, inp.value); if (Number.isFinite(v)) vals[inp.dataset.k] = v; });
+    return { r, vals, club: el.querySelector('[data-club]').value.trim() };
+  };
+  const save = async els => {
+    const shots = [];
+    for (const el of els) {
+      const { r, vals, club } = collect(el);
+      const out = el.querySelector('[data-out]');
+      if (!club) { out.innerHTML = '<span class="bad">Enter the club (for a wedge, its loft: 56).</span>'; return false; }
+      if (!Number.isFinite(vals.carry) && !Number.isFinite(vals.total)) { out.innerHTML = '<span class="bad">Enter the carry at least.</span>'; return false; }
+      const bad = screen.checks(vals);
+      if (bad.size && el.dataset.ok !== '1') { el.dataset.ok = '1'; out.innerHTML = `<span class="bad">These don't add up: ${esc([...bad].map(k => RX_ROWS.find(x => x[0] === k)[1]).join(', '))}. Check them, or press save again to keep them as they are.</span>`; return false; }
+      const nc = imp.normClub(club);
+      if (/^\d{2}°$/.test(nc)) settings.rxWedge = club; else if (/H$/.test(nc)) settings.rxHybrid = club;
+      shots.push({ r, shot: screen.toShot(vals, { club: nc, metres: settings.rxMetres !== false, date: imp.dayKey(r.date) }) });
+    }
+    const m = imp.mergeRange(rangeSessions, shots.map(x => x.shot), { name: 'RangeX', uid });
+    rangeSessions = m.sessions; await saveKV('range', rangeSessions); await saveKV('settings', settings);
+    rxPending = rxPending.filter(r => !shots.some(x => x.r === r)); await saveKV('rxPending', rxPending);
+    toast([m.added && (m.added === 1 ? 'Saved 1 shot to Practice' : `Saved ${m.added} shots to Practice`), m.dupes && `${m.dupes} already saved`, m.updated && `updated the club on ${m.updated}`].filter(Boolean).join(', ') || 'Saved');
+    drawRx(); return true;
+  };
+  card.querySelectorAll('.rxshot').forEach(el => {
+    el.querySelector('[data-save]').addEventListener('click', () => save([el]));
+    el.querySelector('[data-drop]').addEventListener('click', async e => {
+      const b = e.target; if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to discard'; return; }
+      rxPending.splice(+el.dataset.i, 1); await saveKV('rxPending', rxPending); drawRx();
+    });
+    el.querySelectorAll('input').forEach(inp => inp.addEventListener('input', () => { delete el.dataset.ok; inp.closest('.f')?.classList.remove('rxwarn'); }));
+  });
+  $('#rxAll')?.addEventListener('click', () => save([...card.querySelectorAll('.rxshot')]));
+}
+
 // ---------------- Google Drive videos ----------------
 const driveReady = () => !!(driveCfg && driveCfg.clientId && driveCfg.folderId);
 const driveTokenOk = () => !!(driveCfg && driveCfg.token && driveCfg.exp > Date.now());
@@ -732,18 +850,20 @@ async function driveAnalyse(chosen) {
   view.querySelectorAll('.vplay video').forEach(v => v.pause());
   const groups = [];
   for (const c of chosen) { let g = groups.find(g => g.club === c.club); if (!g) groups.push(g = { club: c.club, items: [] }); g.items.push(c.f); }
-  let lastId = null, made = 0;
+  let lastId = null, made = 0, readAny = false;
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi], token = driveCfg.token;
-    const files = g.items.map(f => ({ name: f.name, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
+    const files = g.items.map(f => ({ name: f.name, date: f.created, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
     const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '' });
     if (res === 'busy') return;
     if (res === 'cancelled' || res === 'error') break;
     const sid = res.startsWith('done:') ? res.slice(5) : null;
+    if (res === 'read') readAny = true;
     if (sid) { lastId = sid; made++; }
     for (const f of g.items) { (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club }; driveForget(f.id); }
     await saveKV('drive', driveCfg);
   }
+  if (readAny) { if ($('#drvList')) drawDrive(); drawRx(); $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); if (lastId) toast(made > 1 ? `${made} sessions saved; open them from Progress` : 'Swing session saved; open it from Progress'); return; }
   if (!lastId) { if ($('#drvList')) drawDrive(); return; }
   if (!location.hash || location.hash === '#analyze') location.hash = made > 1 ? 'progress' : 'session-' + lastId;
   else toast('Analysis finished: open it from Progress.');

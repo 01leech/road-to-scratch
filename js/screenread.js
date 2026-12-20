@@ -1,0 +1,297 @@
+// Read the "Shot Data" panel of a RangeX bay screen from a phone video (or photo) of the screen.
+// Text reading is Tesseract (vendored in lib/tesseract, loaded only when needed); everything runs on the device.
+// The pure helpers (label matching, grid, value parsing, checks, voting) are exported for tests.
+
+// key, label words, column and row in RangeX's 4-wide grid, decimals shown
+export const FIELDS = [
+  ['height', ['HEIGHT'], 0, 0, 1], ['carry', ['CARRY'], 1, 0, 1], ['total', ['TOTAL'], 2, 0, 1], ['clubSpeed', ['CLUB', 'SPEED'], 3, 0, 1],
+  ['launch', ['LAUNCH', 'ANG'], 0, 1, 1], ['attack', ['ATTACK', 'ANG'], 1, 1, 1], ['spin', ['BACK', 'SPIN'], 2, 1, 0], ['ballSpeed', ['BALL', 'SPEED'], 3, 1, 1],
+  ['smash', ['SMASH', 'FAC'], 0, 2, 2], ['path', ['CLUB', 'PATH'], 1, 2, 1], ['face', ['FACE', 'ANG'], 2, 2, 1], ['launchDir', ['LAUNCH', 'DIR'], 3, 2, 1],
+  ['sideSpin', ['SIDE', 'SPIN'], 0, 3, 0], ['faceToPath', ['FACE', 'TO', 'PATH'], 1, 3, 1],
+].map(([key, words, col, row, dec]) => ({ key, words, col, row, dec }));
+const F = Object.fromEntries(FIELDS.map(f => [f.key, f]));
+export const SIGNED = new Set(['path', 'face', 'launchDir', 'faceToPath', 'sideSpin']);
+const RANGE = { height: [0, 80], carry: [0, 360], total: [0, 400], clubSpeed: [5, 150], launch: [-10, 75], attack: [-15, 15], spin: [0, 13000], ballSpeed: [3, 220],
+  smash: [0.3, 1.65], path: [-25, 25], face: [-25, 25], launchDir: [-30, 30], sideSpin: [-6000, 6000], faceToPath: [-30, 30] };
+
+// Edit distance, for OCR slips in labels (ANG. read as AN6, SPEED as SPEFD).
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const DIGIT_AS = { 0: 'O', 1: 'I', 5: 'S', 6: 'G', 8: 'B' }; // digits OCR reads in place of letters
+const like = (w, target) => { const t = w.replace(/[0-9]/g, d => DIGIT_AS[d] || '').replace(/[^A-Z]/g, ''); return t && (t === target || (target.length >= 4 && lev(t, target) <= 1) || (target.length >= 6 && lev(t, target) <= 2) || (target.length === 3 && t.length === 3 && t.slice(0, 2) === target.slice(0, 2))); };
+
+// words: [{ text, x0, y0, x1, y1 }] from the label pass. Returns { key: { cx, cy, h } } for each label found.
+export function matchLabels(words) {
+  const ws = words.map(w => ({ ...w, t: String(w.text).toUpperCase(), h: w.y1 - w.y0 })).filter(w => w.h > 3 && /[A-Z]/.test(w.t));
+  // split words OCR glued together ("TOPATH", "SMASHFAC.")
+  const parts = [];
+  for (const w of ws) {
+    const t = w.t.replace(/[^A-Z]/g, '');
+    const glued = [['TOPATH', ['TO', 'PATH']], ['SMASHFAC', ['SMASH', 'FAC']], ['CLUBSPEED', ['CLUB', 'SPEED']], ['BALLSPEED', ['BALL', 'SPEED']], ['BACKSPIN', ['BACK', 'SPIN']], ['SIDESPIN', ['SIDE', 'SPIN']], ['CLUBPATH', ['CLUB', 'PATH']], ['FACEANG', ['FACE', 'ANG']]].find(([g]) => t === g || (t.length > 6 && lev(t, g) <= 1));
+    if (glued) { const n = glued[1].length; glued[1].forEach((p, i) => parts.push({ ...w, t: p, x0: w.x0 + (w.x1 - w.x0) * i / n, x1: w.x0 + (w.x1 - w.x0) * (i + 1) / n })); }
+    else parts.push(w);
+  }
+  const found = {};
+  for (const f of [...FIELDS].sort((a, b) => b.words.length - a.words.length)) {
+    let best = null;
+    for (const w of parts) {
+      if (w.used || !like(w.t, f.words[0])) continue;
+      const seq = [w]; let last = w;
+      for (const want of f.words.slice(1)) { // the next word sits just right of the last, on the same line
+        const nx = parts.find(o => !o.used && o !== last && like(o.t, want) && o.x0 > last.x0 && o.x0 - last.x1 < last.h * 2.5 && Math.abs((o.y0 + o.y1) / 2 - (last.y0 + last.y1) / 2) < last.h * 0.8);
+        if (!nx) break; seq.push(nx); last = nx;
+      }
+      if (seq.length !== f.words.length) continue;
+      if (!best) best = seq;
+    }
+    if (!best) continue;
+    best.forEach(w => { w.used = true; });
+    const x0 = Math.min(...best.map(w => w.x0)), x1 = Math.max(...best.map(w => w.x1)), y0 = Math.min(...best.map(w => w.y0)), y1 = Math.max(...best.map(w => w.y1));
+    found[f.key] = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(...best.map(w => w.h)), w: x1 - x0 };
+  }
+  return found;
+}
+
+// Least-squares affine map (col,row) -> (x,y) from the labels found; fills in labels the OCR missed.
+export function fitGrid(found) {
+  const pts = FIELDS.filter(f => found[f.key]).map(f => [f.col, f.row, found[f.key].cx, found[f.key].cy]);
+  if (pts.length < 4 || new Set(pts.map(p => p[0])).size < 2 || new Set(pts.map(p => p[1])).size < 2) return null;
+  const solve = idx => { // minimise sum (a*c + b*r + k - v)^2 via normal equations
+    const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], y = [0, 0, 0];
+    for (const p of pts) { const r = [p[0], p[1], 1]; for (let i = 0; i < 3; i++) { y[i] += r[i] * p[idx]; for (let j = 0; j < 3; j++) A[i][j] += r[i] * r[j]; } }
+    for (let i = 0; i < 3; i++) { let m = i; for (let k = i + 1; k < 3; k++) if (Math.abs(A[k][i]) > Math.abs(A[m][i])) m = k; [A[i], A[m]] = [A[m], A[i]]; [y[i], y[m]] = [y[m], y[i]]; for (let k = 0; k < 3; k++) if (k !== i) { const q = A[k][i] / A[i][i]; for (let j = i; j < 3; j++) A[k][j] -= q * A[i][j]; y[k] -= q * y[i]; } }
+    return y.map((v, i) => v / A[i][i]);
+  };
+  const gx = solve(2), gy = solve(3);
+  const at = (c, r) => [gx[0] * c + gx[1] * r + gx[2], gy[0] * c + gy[1] * r + gy[2]];
+  const colStep = Math.hypot(gx[0], gy[0]), rowStep = Math.hypot(gx[1], gy[1]);
+  const err = Math.max(...pts.map(p => { const [x, y] = at(p[0], p[1]); return Math.hypot(x - p[2], y - p[3]); }));
+  if (!(colStep > 0) || err > colStep * 0.25) return null; // not RangeX's grid
+  const hs = Object.values(found).map(f => f.h).sort((a, b) => a - b), h = hs[hs.length >> 1];
+  const cells = {};
+  for (const f of FIELDS) { const [x, y] = at(f.col, f.row); cells[f.key] = found[f.key] ? { ...found[f.key], h } : { cx: x, cy: y, h, guessed: true }; }
+  return { cells, colStep, rowStep, angle: Math.atan2(gy[0], gx[0]), h };
+}
+
+// "397" -> 39.7 (the decimal point often drops out; RangeX shows a fixed number of decimals per field), "5.0L" -> -5.0.
+export function parseValue(text, key) {
+  const f = F[key]; if (!f) return null;
+  let t = String(text || '').toUpperCase().replace(/[^0-9.\-LR]/g, '');
+  const side = /L/.test(t) ? -1 : /R/.test(t) ? 1 : 0;
+  const neg = /^-/.test(t);
+  const digits = t.replace(/[^0-9]/g, '');
+  if (!digits || digits.length > 6 || digits.length < f.dec + 1) return null; // RangeX always shows a digit before the point
+  let v = f.dec ? +(digits.slice(0, -f.dec) + '.' + digits.slice(-f.dec)) : +digits;
+  if (!Number.isFinite(v)) return null;
+  if (SIGNED.has(key)) { if (side) v *= side; else if (v !== 0 && !neg) return { v, noSide: true }; }
+  if (neg && !SIGNED.has(key)) v = -v;
+  if (neg && key === 'attack') v = -Math.abs(v);
+  const [lo, hi] = RANGE[key];
+  if (v < lo || v > hi) return null;
+  return { v };
+}
+
+// Cross-checks between fields; returns the keys that don't add up.
+export function checks(v) {
+  const bad = new Set();
+  const has = (...k) => k.every(x => Number.isFinite(v[x]));
+  if (has('smash', 'ballSpeed', 'clubSpeed') && Math.abs(v.ballSpeed / v.clubSpeed - v.smash) > 0.035) ['smash', 'ballSpeed', 'clubSpeed'].forEach(k => bad.add(k));
+  if (has('faceToPath', 'face', 'path') && Math.abs(v.face - v.path - v.faceToPath) > 0.25) ['faceToPath', 'face', 'path'].forEach(k => bad.add(k));
+  if (has('carry', 'total') && v.total < v.carry * 0.97) ['carry', 'total'].forEach(k => bad.add(k));
+  return bad;
+}
+
+// Combine readings from several frames: the most common value per field, then prefer values that pass the checks.
+export function vote(readings) {
+  const out = {};
+  for (const f of FIELDS) {
+    const c = new Map();
+    const conf = new Map();
+    for (const r of readings) { const x = r[f.key]; if (x && Number.isFinite(x.v) && !x.noSide) { c.set(x.v, (c.get(x.v) || 0) + 1); conf.set(x.v, Math.max(conf.get(x.v) || 0, x.conf ?? 100)); } }
+    const ranked = [...c.entries()].sort((a, b) => b[1] - a[1] || conf.get(b[0]) - conf.get(a[0]));
+    if (ranked.length) out[f.key] = { v: ranked[0][0], votes: ranked[0][1], conf: conf.get(ranked[0][0]), alts: ranked.slice(1).map(r => r[0]) };
+  }
+  // a check fails: try the runner-up readings of the fields involved
+  const vals = () => Object.fromEntries(Object.entries(out).map(([k, x]) => [k, x.v]));
+  for (const k of [...checks(vals())]) {
+    for (const alt of out[k]?.alts || []) { const before = checks(vals()).size; const keep = out[k].v; out[k].v = alt; if (checks(vals()).size < before) break; out[k].v = keep; }
+  }
+  const bad = checks(vals());
+  const n = readings.length;
+  // sure: agrees with the other fields, and read the same in two frames (a single picture: the reader was confident)
+  for (const [k, x] of Object.entries(out)) x.sure = !bad.has(k) && (x.votes >= 2 || (n === 1 && x.conf >= 85)) && !(x.alts.length && x.votes <= x.alts.length);
+  return out;
+}
+
+// Values (as shown, metres or yards, mph) -> a practice shot in yards and mph, right = positive.
+export function toShot(vals, { club = 'Unknown', metres = true, date } = {}) {
+  const s = { club };
+  const yd = metres ? 1.09361 : 1;
+  for (const [k, v] of Object.entries(vals)) {
+    if (!Number.isFinite(v) || k === 'sideSpin') continue;
+    s[k] = ['carry', 'total', 'height'].includes(k) ? +(v * yd).toFixed(1) : v;
+  }
+  if (Number.isFinite(vals.sideSpin) && Number.isFinite(vals.spin) && vals.spin > 0) s.spinAxis = +(Math.atan2(vals.sideSpin, vals.spin) * 180 / Math.PI).toFixed(1);
+  if (date) s.date = date;
+  return s;
+}
+
+// ---------------- in the browser ----------------
+let worker = null;
+const LIB = new URL('../lib/tesseract/', import.meta.url).href;
+export const ENGINE_FILES = ['tesseract.esm.min.js', 'worker.min.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js', 'eng.traineddata.gz'].map(f => LIB + f);
+async function engine() {
+  if (worker) return worker;
+  const T = await import('../lib/tesseract/tesseract.esm.min.js');
+  const createWorker = T.createWorker || T.default?.createWorker;
+  worker = await createWorker('eng', 1, { workerPath: LIB + 'worker.min.js', corePath: LIB, langPath: LIB.replace(/\/$/, ''), gzip: true, cacheMethod: 'none', workerBlobURL: false });
+  if ('caches' in self) caches.open('swing-lab-models').then(c => Promise.all(ENGINE_FILES.map(u => c.match(u).then(hit => hit || c.add(u))))).catch(() => {});
+  return worker;
+}
+export async function stopEngine() { if (worker) { const w = worker; worker = null; await w.terminate().catch(() => {}); } }
+
+const wordsOf = data => {
+  const out = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) for (const w of l.words || []) out.push({ text: w.text, conf: w.confidence, ...w.bbox });
+  return out;
+};
+const linesOf = data => {
+  const out = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) out.push({ text: l.text.trim(), conf: l.confidence, ...l.bbox });
+  return out;
+};
+
+// The orange labels only, dark on white, at twice the size (the labels are small). region: [x, y, w, h] of src to use.
+const LK = 2;
+function labelMask(src, region) {
+  const [rx, ry, rw, rh] = region || [0, 0, src.width, src.height];
+  const c = OffscreenCanvasOr(rw * LK, rh * LK), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, rx, ry, rw, rh, 0, 0, c.width, c.height);
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], gg = d[i + 1], b = d[i + 2];
+    const o = r > gg && r > 90 ? Math.max(0, Math.min(r - b, (gg - b) * 2.2)) : 0; // orange-ness
+    d[i] = d[i + 1] = d[i + 2] = 255 - Math.min(255, o * 2.2);
+  }
+  g.putImageData(im, 0, 0);
+  return c;
+}
+function OffscreenCanvasOr(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
+
+// One strip per field, each the value under its label, straightened, scaled and turned into black on white; stacked into one image.
+const STRIP_H = 56, GAP = 28;
+function valueSheet(src, grid) {
+  const keys = FIELDS.map(f => f.key);
+  const sw = 360, sheet = OffscreenCanvasOr(sw, keys.length * (STRIP_H + GAP) + GAP), g = sheet.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, sheet.width, sheet.height);
+  const { h, colStep, angle } = grid;
+  keys.forEach((k, i) => {
+    const c = grid.cells[k];
+    // the value: from 1.3 to 5.6 label heights below the label's middle, a little narrower than the column
+    const bw = colStep * 0.92, top = h * 1.3, bh = h * 4.3;
+    const s = STRIP_H / bh * 1.05;
+    const strip = OffscreenCanvasOr(sw, STRIP_H), sg = strip.getContext('2d', { willReadFrequently: true });
+    sg.save();
+    sg.translate(sw / 2, 0); sg.scale(s, s); sg.rotate(-angle);
+    sg.translate(-(c.cx - top * Math.sin(angle)), -(c.cy + top * Math.cos(angle))); // "below" follows the panel's tilt
+    sg.drawImage(src, 0, 0);
+    sg.restore();
+    // keep only bright, unsaturated pixels (the white digits); the blue panel and reflections go white
+    const im = sg.getImageData(0, 0, sw, STRIP_H), d = im.data;
+    const vals = [];
+    for (let p = 0; p < d.length; p += 4) vals.push(Math.min(d[p], d[p + 1], d[p + 2]));
+    const thr = otsu(vals);
+    for (let p = 0, q = 0; p < d.length; p += 4, q++) { const on = vals[q] > Math.max(thr, 120); d[p] = d[p + 1] = d[p + 2] = on ? 0 : 255; d[p + 3] = 255; }
+    const xMask = Math.max(0, (sw - bw * s) / 2); // blank the neighbouring columns
+    for (let y = 0; y < STRIP_H; y++) for (let x = 0; x < sw; x++) if (x < xMask || x > sw - xMask) { const p = (y * sw + x) * 4; d[p] = d[p + 1] = d[p + 2] = 255; }
+    sg.putImageData(im, 0, 0);
+    g.drawImage(strip, 0, GAP + i * (STRIP_H + GAP));
+  });
+  return { sheet, keys };
+}
+function otsu(vals) {
+  const hist = new Array(256).fill(0); for (const v of vals) hist[v]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sB = 0, wB = 0, best = 0, thr = 128; const total = vals.length;
+  for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = total - wB; if (!wF) break; sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF, between = wB * wF * (mB - mF) ** 2; if (between > best) { best = between; thr = t; } }
+  return thr;
+}
+
+// Read one frame (a canvas). Returns { grid, readings } or null when there is no RangeX shot panel in it.
+// region: where the panel was in the last frame, to read less of the picture.
+export async function readFrame(canvas, region) {
+  const w = await engine();
+  await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '', user_defined_dpi: '300' });
+  const [rx, ry] = region || [0, 0];
+  const lab = await w.recognize(labelMask(canvas, region), {}, { blocks: true, text: false });
+  const found = matchLabels(wordsOf(lab.data).map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
+  if (Object.keys(found).length < 5) return null;
+  const grid = fitGrid(found);
+  if (!grid) return null;
+  const { sheet, keys } = valueSheet(canvas, grid);
+  await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789.-LR' });
+  const val = await w.recognize(sheet, {}, { blocks: true, text: false });
+  const lines = linesOf(val.data);
+  const readings = {};
+  keys.forEach((k, i) => {
+    const y0 = GAP + i * (STRIP_H + GAP), y1 = y0 + STRIP_H;
+    const l = lines.filter(l => (l.y0 + l.y1) / 2 > y0 && (l.y0 + l.y1) / 2 < y1).sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0))[0];
+    if (l) readings[k] = { ...parseValue(l.text, k), raw: l.text, conf: l.conf };
+  });
+  return { grid, found: Object.keys(found).length, readings, sheet };
+}
+
+// Where the panel is: [x, y, w, h], with a margin (the phone moves between frames).
+function panelBox(canvas, grid, m = 0) {
+  const xs = Object.values(grid.cells).map(c => c.cx), ys = Object.values(grid.cells).map(c => c.cy);
+  const x0 = Math.max(0, Math.min(...xs) - grid.colStep * (0.6 + m)), x1 = Math.min(canvas.width, Math.max(...xs) + grid.colStep * (0.6 + m));
+  const y0 = Math.max(0, Math.min(...ys) - grid.h * 1.5 - grid.rowStep * m), y1 = Math.min(canvas.height, Math.max(...ys) + grid.h * 6 + grid.rowStep * m);
+  return [x0, y0, x1 - x0, y1 - y0].map(Math.round);
+}
+// The panel as a small picture, for the review card.
+function panelPicture(canvas, grid) {
+  const [x0, y0, bw, bh] = panelBox(canvas, grid), x1 = x0 + bw, y1 = y0 + bh;
+  const s = Math.min(1, 520 / (x1 - x0)), c = OffscreenCanvasOr((x1 - x0) * s, (y1 - y0) * s);
+  c.getContext('2d').drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+
+// Read a whole video of the screen: a few frames, then the vote. Returns null when it isn't a RangeX shot screen.
+export async function readVideo(v, seek, { onProgress = () => {}, signal } = {}) {
+  const dur = v.duration || 0;
+  const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
+  const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
+  const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
+  const readings = []; let pic = null, misses = 0, region = null;
+  for (let i = 0; i < times.length; i++) {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    onProgress(i / times.length);
+    await seek(v, times[i]);
+    g.drawImage(v, 0, 0, canvas.width, canvas.height);
+    let r = await readFrame(canvas, region);
+    if (!r && region) r = await readFrame(canvas);
+    if (!r) { if (++misses >= 2 && !readings.length) return null; continue; }
+    region = panelBox(canvas, r.grid, 0.5);
+    readings.push(r.readings);
+    pic ||= panelPicture(canvas, r.grid);
+    if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure)) break; }
+  }
+  onProgress(1);
+  if (!readings.length) return null;
+  return { values: vote(readings), frames: readings.length, pic };
+}
+
+// A photo or screenshot of the screen.
+export async function readImage(file) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const canvas = OffscreenCanvasOr(bmp.width * s, bmp.height * s);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const r = await readFrame(canvas);
+  if (!r) return null;
+  return { values: vote([r.readings]), frames: 1, pic: panelPicture(canvas, r.grid) };
+}

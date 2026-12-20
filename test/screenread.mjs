@@ -1,0 +1,48 @@
+// Pure helpers of the RangeX screen reader: node test/screenread.mjs
+import * as r from '../js/screenread.js';
+let fail = 0; const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) fail++; };
+
+// labels laid out like the bay screen, slightly tilted, with OCR slips and one label missing
+const pos = (col, row) => [300 + col * 135 - row * 4, 1200 + row * 125 - col * 8];
+const word = (t, x, y, w = 60) => ({ text: t, x0: x, x1: x + w, y0: y, y1: y + 15 });
+const words = [];
+const put = (txt, col, row) => { const [x, y] = pos(col, row); let cx = x - 40; for (const t of txt.split(' ')) { words.push(word(t, cx, y, t.length * 9)); cx += t.length * 9 + 8; } };
+put('HEIGHT', 0, 0); put('CARRY', 1, 0); put('TOTAL', 2, 0); put('CLUB SPEFD', 3, 0);
+put('LAUNCH AN6.', 0, 1); put('BACK SPIN', 2, 1); put('BALL SPEED', 3, 1);
+put('SMASH FAC.', 0, 2); put('CLUB PATH', 1, 2); put('FACE AND', 2, 2); put('LAUNCH DIR.', 3, 2);
+put('SIDE SPIN', 0, 3); put('FACE TOPATH', 1, 3);
+words.push(word('DRIVING', 100, 300), word('RANGE', 170, 300));
+const found = r.matchLabels(words);
+ok(Object.keys(found).length === 13 && !found.attack, 'labels found despite slips, ATTACK missing: ' + Object.keys(found).length);
+ok(found.faceToPath && found.face && found.path && found.clubSpeed && found.ballSpeed && found.launch && found.launchDir, 'two-word labels told apart');
+const g = r.fitGrid(found);
+ok(g && g.cells.attack.guessed && Math.abs(g.cells.attack.cx - (pos(1, 1)[0] + 4)) < 25 && Math.abs(g.cells.attack.cy - pos(1, 1)[1]) < 25, 'missing ATTACK placed from the grid');
+ok(r.fitGrid({ carry: { cx: 0, cy: 0, h: 10 }, total: { cx: 100, cy: 0, h: 10 } }) === null, 'too few labels: no grid');
+const scattered = { height: { cx: 0, cy: 0, h: 15 }, carry: { cx: 500, cy: 40, h: 15 }, total: { cx: 90, cy: 600, h: 15 }, launch: { cx: 20, cy: 125, h: 15 }, spin: { cx: 700, cy: 50, h: 15 } };
+ok(r.fitGrid(scattered) === null, 'labels that are not in a grid: no panel');
+
+ok(r.parseValue('397', 'launch').v === 39.7, 'dropped decimal point put back');
+ok(r.parseValue('5.0L', 'path').v === -5 && r.parseValue('1.5R', 'face').v === 1.5, 'L is negative, R positive');
+ok(r.parseValue('-4.9', 'attack').v === -4.9 && r.parseValue('101', 'smash').v === 1.01 && r.parseValue('1605', 'spin').v === 1605, 'attack, smash, spin');
+ok(r.parseValue('9', 'attack') === null, 'too few digits rejected (RangeX shows 0.9, not 9)');
+ok(r.parseValue('6.5', 'faceToPath').noSide, 'direction missing L/R is not trusted');
+ok(r.parseValue('9999', 'carry') === null, 'out of range rejected');
+
+const good = { carry: 15.1, total: 25.8, ballSpeed: 27.6, clubSpeed: 27.2, smash: 1.01, path: -5, face: 1.5, faceToPath: 6.5 };
+ok(r.checks(good).size === 0, 'real shot passes the checks');
+ok(r.checks({ ...good, smash: 1.31 }).has('smash'), 'smash vs speeds');
+ok(r.checks({ ...good, faceToPath: 3.5 }).has('faceToPath'), 'face to path vs face and path');
+ok(r.checks({ ...good, total: 12 }).has('total'), 'total shorter than carry');
+
+const R = (v, conf = 95) => ({ v, conf });
+let vt = r.vote([{ carry: R(15.1), smash: R(1.31), ballSpeed: R(27.6), clubSpeed: R(27.2) }, { carry: R(15.1), smash: R(1.01), ballSpeed: R(27.6), clubSpeed: R(27.2) }, { carry: R(15.7), smash: R(1.31), ballSpeed: R(27.6), clubSpeed: R(27.2) }]);
+ok(vt.carry.v === 15.1 && vt.carry.sure, 'majority over frames');
+ok(vt.smash.v === 1.01, 'runner-up taken when it makes the checks pass');
+vt = r.vote([{ carry: R(15.1, 96), launch: R(20.7, 55) }]);
+ok(vt.carry.sure && !vt.launch.sure, 'single picture: low-confidence reading marked to check');
+
+const s = r.toShot({ carry: 15.1, total: 25.8, height: 3.3, ballSpeed: 27.6, path: -5, spin: 1605, sideSpin: 204 }, { club: '56°', metres: true, date: '2026-12-15' });
+ok(s.carry === 16.5 && s.total === 28.2 && s.height === 3.6 && s.ballSpeed === 27.6 && s.path === -5 && s.date === '2026-12-15' && s.club === '56°' && !('sideSpin' in s) && s.spinAxis === 7.2, 'shot in yards and mph, spin axis from side spin');
+ok(r.toShot({ carry: 150 }, { metres: false }).carry === 150, 'yards kept');
+console.log(fail ? `${fail} FAIL` : 'all ok');
+process.exit(fail ? 1 : 0);

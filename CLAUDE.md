@@ -18,7 +18,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 - Be honest about what one 2D camera can measure. Label estimates as estimates.
 - Coaching content must be specific (feel, drill, reps, checkpoint, how to verify), never generic tips.
 - Values shown in HTML go through `esc()`.
-- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`, repo sync with `node test/sync.mjs`; Drive helpers with `node test/drive.mjs`; test screens with Playwright against a local server.
+- Test the engine with `node test/synthetic.mjs` and the importers with `node test/rangex.mjs`, practice-swing detection with `node test/shot.mjs`, the guided-replay helpers with `node test/replay.mjs`, practice analysis and the verdict with `node test/practice.mjs`, repo sync with `node test/sync.mjs`; Drive helpers with `node test/drive.mjs`; the RangeX screen reader with `node test/screenread.mjs`; test screens with Playwright against a local server.
 - On every release bump `VERSION` in `js/app.js` and `CACHE` in `sw.js` together (the version shows at the bottom of the app).
 - Keep the stored data format backward compatible (sessions in IndexedDB, backup JSON `version`).
 
@@ -44,6 +44,9 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 
 ## Videos from Google Drive
 - The Analyze tab lists new videos in the connected folder; the user picks a club per video (unticks to skip, or hides). `driveAnalyse` runs `run()` once per club (one session per club), each video downloaded just before it is analysed (`run` accepts `{ name, load }` items). Each row shows Drive's thumbnail (an `<img>` from Google's short-lived thumbnail link, the one request outside api calls) and plays the video in the row on tap; that download is kept for the visit and reused by the analysis. Club `<option>`s carry a `value`, because the translation layer rewrites option text.
+
+## Shot numbers from videos of the RangeX screen
+- `js/screenread.js`: when a video looks like the RangeX bay screen (a cheap colour check: big blue panel, orange labels), `run()` reads the "Shot Data" panel instead of tracking a body. Tesseract (vendored in `lib/tesseract`, Apache-2.0, loaded only when needed and kept in the `swing-lab-models` cache) reads the orange labels, an affine grid fills in labels it missed, then the white values under each label are read as one sheet. Up to five frames are read and voted; RangeX's fixed decimals restore dropped points, and smash vs speeds, face-to-path vs face and path, and total vs carry catch misreads. Nothing is saved until the user checks the review card on the Analyze tab (kv `rxPending`), which shows the panel picture with unsure or missing values marked; saved shots join the day's "RangeX" practice session (same ids as the analyst's, so duplicates are skipped). Pure helpers are tested by `node test/screenread.mjs`; never commit the owner's videos as fixtures (they show the owner).
 
 ## Practice and My game
 - `js/practice.js` (pure): launch-monitor shots stored in kv `range` (sessions of shots, yards and mph, right = positive) analysed per club against per-club-type targets (`TARGETS`): strike (smash, heel/toe guessed from curve against face-to-path), attack, face-to-path, path, start line, dispersion, distance control, launch/spin. Shots with club numbers the monitor clearly misread are flagged and keep only their ball flight. Returns what's going well and a scored work list, each item with feel, drill and checkpoint. Fewer than 10 shots of a club is labelled an early read.
