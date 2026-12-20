@@ -131,6 +131,16 @@ std('slow-motion rehearsal rejected', { backT: 1.4, downT: 1.0 }, { swings: 0 })
 const w = [28, 24, 22, 22];
 const pad = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n));
 console.log(pad('case', 44), pad('check', w[1]), pad('expected', w[2]), pad('actual', w[3]), 'result');
+// A RangeX replay read at the wrong speed (60 fps frames taken as 15 fps: a 3.6 s backswing): the normal checks
+// reject it, the relaxed pass used for simulator replays keeps exactly one swing
+{
+  const f = makeFrames({ swings: 1, fps: 60 });
+  const strict = analyze(f, 15, { view: 'dtl' }), loose = analyze(f, 15, { view: 'dtl', relaxed: true });
+  check('Simulator replay at a misread speed', 'swings strict / relaxed', '0 / 1', `${strict.swings.length} / ${loose.swings.length}`, strict.swings.length === 0 && loose.swings.length === 1 && loose.swings[0].relaxed);
+  const two = analyze(makeFrames({ swings: 2, fps: 60 }), 60, { view: 'dtl', relaxed: true });
+  check('Relaxed pass keeps one swing', 'swings', 1, two.swings.length, two.swings.length === 1);
+}
+
 console.log('-'.repeat(44 + w[1] + w[2] + w[3] + 7));
 for (const r of rows) console.log(pad(r.name, 44), pad(r.what, w[1]), pad(r.expected, w[2]), pad(r.actual, w[3]), r.ok ? 'PASS' : 'FAIL');
 const failed = rows.filter(r => !r.ok).length;

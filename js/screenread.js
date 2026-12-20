@@ -285,7 +285,8 @@ export async function readGrid(canvas, region) {
   // where to look: the given region; else the orange-on-blue block, then the top and bottom halves of the frame
   // (each small enough for an iPhone), keeping the best
   const W = canvas.width, H = canvas.height;
-  const regions = region ? [region] : [globalThis.__noBox ? [0, 0, W, H] : orangeBox(canvas), [0, Math.round(H * 0.4), W, Math.round(H * 0.6)], [0, 0, W, Math.round(H * 0.6)]].filter(Boolean);
+  const hint = readGrid.hint && [readGrid.hint[0] * W, readGrid.hint[1] * H, readGrid.hint[2] * W, readGrid.hint[3] * H].map(Math.round);
+  const regions = region ? [region] : [hint, globalThis.__noBox ? [0, 0, W, H] : orangeBox(canvas), [0, Math.round(H * 0.4), W, Math.round(H * 0.6)], [0, 0, W, Math.round(H * 0.6)]].filter(Boolean);
   let best = null;
   for (const reg of regions) {
     const [rx, ry] = reg;
@@ -299,11 +300,14 @@ export async function readGrid(canvas, region) {
     if (n >= 8) break;
   }
   // a few labels found but not enough: they place the panel, so read just the panel again, larger
-  if (!region && best && best.n >= 3 && best.n < 8) {
-    const g0 = fitGrid(best.found);
-    if (g0) {
+  if (!region && best && best.n >= 2 && best.n < 8) {
+    const g0 = fitGrid(best.found), fl = Object.values(best.found);
+    if (g0 || fl.length >= 2) {
       const at = (c, r) => [g0.gx[0] * c + g0.gx[1] * r + g0.gx[2], g0.gy[0] * c + g0.gy[1] * r + g0.gy[2]];
-      const pts = [at(-0.7, -0.6), at(3.7, -0.6), at(-0.7, 3.5), at(3.7, 3.5)];
+      // no grid (the labels found sit on one line): a box around them, wide enough for the whole panel
+      const lw = Math.max(...fl.map(f => f.w || f.h * 6)), lh = Math.max(...fl.map(f => f.h));
+      const pts = g0 ? [at(-0.7, -0.6), at(3.7, -0.6), at(-0.7, 3.5), at(3.7, 3.5)]
+        : [[Math.min(...fl.map(f => f.cx)) - lw * 3, Math.min(...fl.map(f => f.cy)) - lh * 20], [Math.max(...fl.map(f => f.cx)) + lw * 3, Math.max(...fl.map(f => f.cy)) + lh * 20]];
       const x0 = Math.max(0, Math.min(...pts.map(p => p[0]))), x1 = Math.min(W, Math.max(...pts.map(p => p[0])));
       const y0 = Math.max(0, Math.min(...pts.map(p => p[1]))), y1 = Math.min(H, Math.max(...pts.map(p => p[1])));
       if (x1 - x0 > 50 && y1 - y0 > 50 && (x1 - x0) * (y1 - y0) < W * H * 0.6) {
@@ -358,7 +362,8 @@ function panelPicture(canvas, grid) {
 }
 
 // Read a whole video of the screen: a few frames, then the vote. Returns null when it isn't a RangeX shot screen.
-export async function readVideo(v, seek, { onProgress = () => {}, signal } = {}) {
+export async function readVideo(v, seek, { onProgress = () => {}, signal, hint } = {}) {
+  readGrid.hint = hint || null; // where the panel was last time (fractions of the frame): the owner films the same way
   const dur = v.duration || 0;
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
@@ -376,7 +381,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
       if (!r && region) { r = await readFrame(canvas); fl.b = readGrid.last; }
     } catch (e) { if (e && e.name === 'AbortError') throw e; fl.error = String(e && e.message || e); }
     fl.ok = !!r;
-    if (!r) { if (++misses >= 2 && !readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
+    if (!r) { if (++misses >= 4 && !readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
     region = panelBox(canvas, r.grid, 0.5);
     readings.push(r.readings);
     track.push([times[i], r.grid.gx, r.grid.gy]);
@@ -399,8 +404,9 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   track.sort((a, b) => a[0] - b[0]);
   const sc = 1 / s; // back to the video's own pixels
   const cv = voteClub(clubs);
+  const panel = region && [region[0] / canvas.width, region[1] / canvas.height, region[2] / canvas.width, region[3] / canvas.height].map(x => +x.toFixed(4));
   freeCanvas(canvas);
-  return { tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+  return { panel, tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
 }
 
 // The replay speed ("x1:4") under the front replay, in grid units.
@@ -428,7 +434,7 @@ export async function readText(canvas, grid, [c0, c1, r0, r1], whitelist, k = 3,
 // band of bright rows, then the widest run of bright columns (the club icon and the tee sit apart from it). The
 // strip is enlarged smoothly to ~44 px text and handed to Tesseract as dark-on-white grey, not as hard black and
 // white, which merges the small digits (6 vs 8).
-export const CLUB_AREA = [-1.35, -0.3, -6.45, -5.6];
+export const CLUB_AREA = [-1.35, -0.3, -6.8, -5.3];
 export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', bin = false, info } = {}) { // bin: hard black and white (worse; kept for tests)
   const [c0, c1, r0, r1] = box;
   const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
@@ -449,7 +455,7 @@ export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', b
   if (!bands.length) return '';
   // every line of text in the box, nearest the middle first: the grid can be a line off, so read each line until
   // one reads as a club ("DRIVING RANGE" above and "My Motion Front" below are skipped that way)
-  const mid = H / 2, cands = bands.filter(b => b[1] - b[0] >= 4).sort((a, b) => Math.abs((a[0] + a[1]) / 2 - mid) - Math.abs((b[0] + b[1]) / 2 - mid)).slice(0, 4);
+  const mid = H / 2, cands = bands.filter(b => b[1] - b[0] >= 4).sort((a, b) => Math.abs((a[0] + a[1]) / 2 - mid) - Math.abs((b[0] + b[1]) / 2 - mid)).slice(0, 6);
   let first = '';
   for (const band of cands) {
     const t = await readBand(band);

@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-zc';
+export const VERSION = '2026.12.20-zd';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -169,8 +169,9 @@ function paintJob() {
 function runLine(x) {
   const n = x.video;
   if (x.error) return `${n}: stopped (${x.error})`;
+  if (x.kind === 'screen') return `${n}: RangeX screen, but the shot numbers couldn't be read on this phone (skipped)`;
   if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
-  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}`;
+  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
   if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
   return `${n}: not finished`;
 }
@@ -283,11 +284,15 @@ async function run(files, opts = {}) {
       const scr = await looksLikeScreen(v, seek); lg.screen = [...scr.at]; lg.frame = scr.pic;
       if (scr.yes) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
         status('Reading the shot numbers…', 0);
-        let rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
+        let rx = await screen.readVideo(v, seek, { hint: settings.rxPanel, onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
         if (!live()) { closeVideo(v); return 'cancelled'; }
         await screen.stopEngine(); // free the text reader's memory before body tracking (iPhone)
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
+        if (rx?.panel) { settings.rxPanel = rx.panel; saveKV('settings', settings); } // next video: look there first
+        // clearly the RangeX screen but unreadable: tracking a body over the whole video would only find the small
+        // golfer in the replay and judge a wrong swing, so stop here and say so
+        if (!rx && scr.at.every(a => a[1] > 0.12 && a[2] > 0.01)) { lg.kind = 'screen'; closeVideo(v); continue; }
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
           const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
@@ -319,7 +324,10 @@ async function run(files, opts = {}) {
             status(`Tracking the ${what} replay…`, 0);
             const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, maxFps: 15, crop, onProgress: (t, p) => status(`Tracking the ${what} replay: ` + String(t).replace(/^Tracking your body: /, ''), p), signal: me.signal });
             if (!live()) { closeVideo(v); return 'cancelled'; }
-            const res = analyze(tr.frames, tr.fps * rx.speed, { view });
+            let res = analyze(tr.frames, tr.fps * rx.speed, { view });
+            // every RangeX replay holds one real swing (the owner films only those): when the usual checks reject it
+            // (a guide line drawn on the replay, a short clip, a misread replay speed), take the clearest movement
+            if (!res.swings.length) { res = analyze(tr.frames, tr.fps * rx.speed, { view, relaxed: true }); if (res.swings.length) (lg.relaxed ||= []).push(view); }
             (lg.swings ||= {})[view] = res.swings.length;
             if (!res.swings.length) { simMissed.push(what); continue; }
             const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };

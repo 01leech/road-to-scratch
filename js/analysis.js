@@ -159,10 +159,12 @@ export function detectView(frames) {
 //     top direction during a waggle. Sub-frame onset by quadratic extrapolation.
 //  5. top/impact refined to sub-frame times by a parabolic fit around the extremum.
 //  6. sanity: reject absurd tempo/durations; record rejections with reasons.
-export function findSwings(frames, fps) {
+// relaxed: the clip is known to hold one real swing (a RangeX replay), so the plausibility checks are loosened and
+// the clearest movement is kept. Used only after the normal checks found nothing.
+export function findSwings(frames, fps, { relaxed: R = false } = {}) {
   const n = frames.length;
   const valid = frames.filter(Boolean).length;
-  if (valid < fps || n < 5) return { swings: [], rejected: [] };
+  if (valid < fps * (R ? 0.5 : 1) || n < 5) return { swings: [], rejected: [] };
   const S = s => Math.max(1, Math.round(s * fps));
   const K = s => Math.max(0, Math.round(s * fps));
 
@@ -186,7 +188,7 @@ export function findSwings(frames, fps) {
 
   // candidate impacts: hands at a local low point while moving fast
   const sorted = [...sp].sort((a, b) => a - b);
-  const thr = Math.max(4, sorted[Math.floor(n * 0.97)] * 0.3);
+  const thr = R ? Math.max(2, sorted[Math.floor(n * 0.97)] * 0.2) : Math.max(4, sorted[Math.floor(n * 0.97)] * 0.3);
   const w = S(0.1), cands = [];
   for (let i = 1; i < n - 1; i++) {
     if (hy[i] < hy[i - 1] || hy[i] < hy[i + 1]) continue;
@@ -205,18 +207,18 @@ export function findSwings(frames, fps) {
   for (const { i: imp0, peak } of cands) {
     if (imp0 < prevEnd) continue;
     const Li = L[imp0] || Lmed;
-    const lo = Math.max(prevEnd, imp0 - S(0.75));
+    const lo = Math.max(prevEnd, imp0 - S(R ? 1.5 : 0.75));
     if (imp0 - lo < 2) { reject(imp0, 'no backswing before impact'); continue; }
     const top0 = argmin(hy, lo, imp0 - 1);
     if (top0 === lo && lo > 0 && hy[lo - 1] <= hy[lo]) { reject(imp0, 'downswing longer than 0.75 s (slow motion or not a swing)'); continue; }
     const rise = (hy[imp0] - hy[top0]) / Li;
-    if (rise < 1.0) { reject(imp0, `hands rose only ${rise.toFixed(2)} torso lengths (waggle, chip or partial swing)`); continue; }
-    if (hy[top0] > shY[top0] + 0.15 * Li) { reject(imp0, 'hands below shoulder height at the top'); continue; }
-    if (hy[imp0] < hipY[imp0] - 0.25 * Li) { reject(imp0, 'hands not low enough at impact'); continue; }
+    if (rise < (R ? 0.4 : 1.0)) { reject(imp0, `hands rose only ${rise.toFixed(2)} torso lengths (waggle, chip or partial swing)`); continue; }
+    if (!R && hy[top0] > shY[top0] + 0.15 * Li) { reject(imp0, 'hands below shoulder height at the top'); continue; }
+    if (hy[imp0] < hipY[imp0] - (R ? 0.6 : 0.25) * Li) { reject(imp0, 'hands not low enough at impact'); continue; }
     // follow-through: hands rise again after impact
     const fEnd = Math.min(n - 1, imp0 + S(1.2));
     const fin0 = argmin(hy, imp0, fEnd);
-    if ((hy[imp0] - hy[fin0]) / Li < 0.6) { reject(imp0, 'no follow-through after impact'); continue; }
+    if ((hy[imp0] - hy[fin0]) / Li < (R ? 0.25 : 0.6)) { reject(imp0, 'no follow-through after impact'); continue; }
     let finish = fin0;
     for (let j = imp0; j <= fin0; j++) if (hy[j] - hy[fin0] < 0.05 * Li) { finish = j; break; }
 
@@ -261,9 +263,9 @@ export function findSwings(frames, fps) {
     const address = clamp(Math.round(addressT), 0, top - 1);
 
     const bs = (topT - addressT) / fps, ds = (impactT - topT) / fps, tempo = bs / ds;
-    if (!(ds >= 0.12 && ds <= 0.7)) { reject(imp0, `downswing ${ds.toFixed(2)} s is outside 0.12–0.7 s`); continue; }
-    if (!(bs >= 0.35 && bs <= 2.5)) { reject(imp0, `backswing ${bs.toFixed(2)} s is outside 0.35–2.5 s`); continue; }
-    if (!(tempo >= 1.0 && tempo <= 7)) { reject(imp0, `tempo ${tempo.toFixed(1)}:1 is not plausible`); continue; }
+    if (!(R ? ds >= 0.05 && ds <= 1.5 : ds >= 0.12 && ds <= 0.7)) { reject(imp0, `downswing ${ds.toFixed(2)} s is outside 0.12–0.7 s`); continue; }
+    if (!(R ? bs >= 0.15 && bs <= 5 : bs >= 0.35 && bs <= 2.5)) { reject(imp0, `backswing ${bs.toFixed(2)} s is outside 0.35–2.5 s`); continue; }
+    if (!(R ? tempo >= 0.5 && tempo <= 12 : tempo >= 1.0 && tempo <= 7)) { reject(imp0, `tempo ${tempo.toFixed(1)}:1 is not plausible`); continue; }
     // key frames need a pose nearby
     const near = Math.max(2, Math.round(0.1 * fps));
     if ([address, top, impact, finish].some(k => !frames[nearestValid(frames, k, near)])) { reject(imp0, 'no pose near a key frame'); continue; }
@@ -271,9 +273,11 @@ export function findSwings(frames, fps) {
     const sw = { fps, address, top, impact, finish, start: Math.max(0, address - S(0.5)), end: Math.min(n - 1, finish + S(0.4)),
       t: { address: +addressT.toFixed(3), top: +topT.toFixed(3), impact: +impactT.toFixed(3) } };
     sw.quality = swingQuality(frames, sw, fps, { handGap, noise, clearAddress: clear, peak });
+    if (R) { sw.relaxed = true; sw.peakSpeed = +peak.toFixed(2); }
     swings.push(sw);
     prevEnd = finish;
   }
+  if (R && swings.length > 1) { const k = swings.reduce((b, w, i) => w.peakSpeed > swings[b].peakSpeed ? i : b, 0); swings.splice(0, swings.length, swings[k]); }
   return { swings, rejected, hx, hy, sp, noise: +noise.toFixed(4) };
 }
 
@@ -426,7 +430,7 @@ export function summarize(swings) {
 }
 
 export function analyze(frames, fps, opts = {}) {
-  const seg = findSwings(frames, fps);
+  const seg = findSwings(frames, fps, { relaxed: !!opts.relaxed });
   let view = opts.view && opts.view !== 'auto' ? opts.view : null;
   if (!view) {
     // judge the camera angle from the address frames of the swings (not from people walking around)
