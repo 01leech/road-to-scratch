@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-x';
+export const VERSION = '2026.12.20-y';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -111,7 +111,7 @@ function renderAnalyze() {
   <section class="card" id="rxCard" hidden></section>
   <section class="card" id="job" hidden>
     <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
-    <ul class="runlog small" id="jobLog" hidden></ul><button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button>
+    <ul class="runlog small" id="jobLog" hidden></ul><button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button> <button class="btn small ghost" id="diagSend" hidden>Send diagnostics to Claude</button>
   </section>
   <section class="card">
     <h3>Settings for this video</h3>
@@ -143,6 +143,7 @@ function renderAnalyze() {
   const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
   $('#cam').addEventListener('change', go); $('#pick').addEventListener('change', go);
   $('#cancel').addEventListener('click', cancelRun);
+  $('#diagSend').addEventListener('click', e => sendDiag(e.currentTarget));
   $('#diagCopy').addEventListener('click', async () => {
     const t = await diagText();
     try { await navigator.clipboard.writeText(t); toast('Copied. Paste it to Claude.'); }
@@ -161,6 +162,7 @@ function paintJob() {
   card.querySelector('.progress').classList.toggle('wait', job.wait);
   $('#cancel').hidden = !busy;
   const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag && !(runLog.length && !busy);
+  const ds = $('#diagSend'); if (ds) ds.hidden = !syncCfg?.token || (d ? d.hidden : true);
   const l = $('#jobLog'); if (l) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); l.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}${(x.reports || []).filter(r => sessions.some(q => q.id === r)).map((r, i, a) => ` <a href="#session-${esc(r)}">${a.length > 1 ? (sessions.find(q => q.id === r).view === 'fo' ? 'face-on' : 'down the line') : 'open report'}</a>`).join(' ·')}</li>`).join(''); }
 }
 // One line per video for the finished card.
@@ -177,6 +179,47 @@ async function diagText() {
   const { diag } = await import('./pose.js');
   return JSON.stringify({ version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
     card: { title: job.title, text: job.text }, run: runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null)), ...diag });
+}
+
+// Everything Claude needs to see what happened, written to the owner's private data repo when they tap
+// "Send diagnostics to Claude". Never any token. Key frames only for the last run's reports (or the newest).
+async function buildDiag() {
+  const { diag } = await import('./pose.js');
+  const lastRun = runLog.length ? { videos: runLog } : await store.get('kv', 'lastRun').catch(() => null);
+  const r2 = v => Number.isFinite(v) ? +v.toFixed(3) : v;
+  const rnd = o => o && Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? r2(v) : v && typeof v === 'object' && Number.isFinite(v.mean) ? r2(v.mean) : v]));
+  const runIds = new Set((lastRun?.videos || []).flatMap(x => x.reports || []));
+  const picIds = new Set(runIds.size ? runIds : sessions.slice(0, 4).map(x => x.id));
+  let pics = 0;
+  const sess = sessions.slice(0, 30).map(x => ({
+    id: x.id, name: x.name, date: new Date(x.date).toISOString(), club: x.club, view: x.view, sim: !!x.sim, swingCount: x.swingCount, detected: x.detected,
+    clips: x.clips.map(c => ({ name: c.name, fps: c.fps, timeScale: c.timeScale, w: c.w, h: c.h, duration: c.duration, pane: c.pane, crop: c.crop?.length })),
+    rx: x.rx, rejected: (x.rejected || []).slice(0, 10), faults: (x.faults || []).map(f => ({ id: f.id, score: r2(f.score), sev: f.severity })), summary: rnd(x.summary),
+    swings: x.swings.map(w => ({ clip: w.clip, start: w.start, address: w.address, top: w.top, impact: w.impact, finish: w.finish, end: w.end, practice: w.practice, shot: w.shot, low: w.lowConfidence, metrics: rnd(w.metrics),
+      frames: picIds.has(x.id) && pics < 60 && w.shots ? (pics += 4, Object.fromEntries(['address', 'top', 'impact', 'finish'].map(k => [k, w.shots[k]]))) : undefined })),
+  }));
+  const est = await navigator.storage?.estimate?.().catch(() => null);
+  return {
+    kind: 'swing-lab-diagnostics', at: new Date().toISOString(), version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
+    screen: [innerWidth, innerHeight, devicePixelRatio], storage: est && { usedMB: Math.round(est.usage / 1e6), quotaMB: Math.round(est.quota / 1e6) },
+    settings, job: { title: job.title, text: job.text, busy: !!busy },
+    drive: driveCfg && { folder: driveCfg.folderName, signedIn: driveTokenOk(), error: driveCfg.error, done: Object.entries(driveCfg.done || {}).slice(-40).map(([id, d]) => ({ id, ...d, at: new Date(d.at).toISOString() })), hidden: Object.keys(driveCfg.hidden || {}).length, listed: drv.files?.map(f => ({ id: f.id, name: f.name, mb: Math.round((+f.size || 0) / 1e6), created: f.created })) },
+    sync: syncCfg && { repo: syncCfg.repo, path: syncCfg.path, last: syncCfg.last && new Date(syncCfg.last).toISOString(), error: syncCfg.error },
+    lastRun, rxPending, sessions: sess,
+    practice: { sessions: rangeSessions.length, shots: rangeSessions.reduce((a, r) => a + r.shots.length, 0), recent: rangeSessions.slice(-2).map(r => ({ name: r.name, date: r.date, shots: r.shots })) },
+    pose: diag,
+  };
+}
+async function sendDiag(btn) {
+  const was = btn.textContent; btn.disabled = true; btn.textContent = 'Sending…';
+  try {
+    if (!syncCfg?.token) { toast('Set up "Sync from your data repo" on the Data tab first.'); return; }
+    const d = await buildDiag();
+    const r = await repoSync.putFile(syncCfg, repoSync.DIAG_PATH, JSON.stringify(d, null, 1), `Swing Lab diagnostics ${d.at} (${VERSION})`);
+    if (r.error) { toast(r.error); $('#jobS') && btn.id === 'diagSend' && ($('#jobS').textContent = r.error); }
+    else toast('Sent. Tell Claude "diagnostics sent".');
+  } catch (e) { toast('Could not send: ' + (e.message || e)); }
+  finally { btn.disabled = false; btn.textContent = was; }
 }
 
 // Cancel always frees the app, even if a step is stuck and never answers.
@@ -229,12 +272,12 @@ async function run(files, opts = {}) {
       if (!live()) { closeVideo(v); return 'cancelled'; }
       const lg = { video: file.name || `video ${ci + 1}`, mb: file.size ? +(file.size / 1e6).toFixed(1) : null, s: +(v.duration || 0).toFixed(1), px: `${v.videoWidth}x${v.videoHeight}`, picked: club };
       runLog.push(lg);
-      const scr = await looksLikeScreen(v, seek); lg.screen = scr.at;
+      const scr = await looksLikeScreen(v, seek); lg.screen = [...scr.at]; lg.frame = scr.pic;
       if (scr.yes) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
         status('Reading the shot numbers…', 0);
         const rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
         if (!live()) { closeVideo(v); return 'cancelled'; }
-        lg.rx = rx ? { frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
+        lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
           const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
@@ -566,7 +609,8 @@ async function renderSession(id) {
   const shotLine = i => {
     const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
     $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
-      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button> <button class="btn small ghost" id="shotCopy">Copy shot details for Claude</button>`;
+      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button> <button class="btn small ghost" id="shotCopy">Copy shot details for Claude</button>${syncCfg?.token ? ' <button class="btn small ghost" id="shotSend">Send diagnostics to Claude</button>' : ''}`;
+    $('#shotSend')?.addEventListener('click', e => sendDiag(e.currentTarget));
     $('#shotCopy').addEventListener('click', async () => {
       const lastRun = runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null))?.videos;
       const t = JSON.stringify({ app: VERSION, report: { name: s.name, club: s.club, sim: !!s.sim, view: s.view, clips: s.clips.map(c => c.name), rx: (s.rx || []).map(x => x.club) }, fps: s.clips.map(c => c.fps), swings: s.swings.map((x, k) => ({ n: k + 1, clip: x.clip, practice: shot.isPractice(x), set: x.practice, ...(x.shot || {}) })), lastRun });
@@ -824,10 +868,11 @@ async function looksLikeScreen(v, seek) {
       }
       const n = d.length / 4;
       at.push([+t.toFixed(1), +(blue / n).toFixed(3), +(orange / n).toFixed(4)]);
-      if (blue / n > 0.08 && orange / n > 0.003) return { yes: true, at };
+      if (at.length === 1) try { at.pic = c.toDataURL('image/jpeg', 0.6); } catch {}
+      if (blue / n > 0.08 && orange / n > 0.003) return { yes: true, at, pic: at.pic };
     }
   } catch (e) { at.push(['error', String(e && e.message || e)]); }
-  return { yes: false, at };
+  return { yes: false, at, pic: at.pic };
 }
 // A club read off the RangeX screen (practice names: 56°, 7i, 3W, 4H, PW, Driver) -> the swing list's names.
 function listClubOf(c) {
@@ -1228,7 +1273,9 @@ function renderData() {
     <p class="muted">Pull the shots your RangeX analyst saves in your private GitHub repo straight into the Practice tab. The app reads that one file with a read-only key you make. The key stays on this phone and is not included in backups.</p>
     ${syncCfg && syncCfg.token ? `<p><b>${esc(syncCfg.repo)}</b> <span class="muted small">${esc(syncCfg.path)}</span></p>${syncLine()}
       <p class="muted small">The Practice tab syncs by itself when you open it (at most every 10 minutes). Shots you delete here come back on the next sync unless they are also removed from the file in your repo.</p>
-      <div class="row"><button class="btn small" id="syncEdit">Change settings</button> <button class="btn small danger" id="syncOff">Disconnect</button></div>` : ''}
+      <div class="row"><button class="btn small" id="syncEdit">Change settings</button> <button class="btn small danger" id="syncOff">Disconnect</button></div>
+      <h3>Something went wrong?</h3><p class="muted small">Send diagnostics writes one file, ${esc(repoSync.DIAG_PATH)}, to this repo so Claude can see what the app did: your last analysis video by video, your recent reports with their key frames, and settings. Never your tokens. It needs the token's Contents permission set to "Read and write".</p>
+      <div class="row"><button class="btn small" id="diagSend2">Send diagnostics to Claude</button></div>` : ''}
     <div id="syncForm" ${syncCfg && syncCfg.token ? 'hidden' : ''}>
       <div class="opts"><label class="f">Repo<input id="syRepo" placeholder="owner/name" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.repo || '')}"></label>
       <label class="f">File<input id="syPath" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.path || repoSync.DEFAULT_PATH)}"></label>
@@ -1239,7 +1286,7 @@ function renderData() {
         <li>On github.com, open Settings, then Developer settings, Personal access tokens, Fine-grained tokens, and Generate new token.</li>
         <li>Name it Swing Lab and pick an expiry, for example one year.</li>
         <li>Under Repository access choose Only select repositories, and pick your data repo.</li>
-        <li>Under Permissions, Repository permissions, set Contents to Read-only. Leave everything else at No access.</li>
+        <li>Under Permissions, Repository permissions, set Contents to Read-only (or Read and write if you want to use "Send diagnostics to Claude"). Leave everything else at No access.</li>
         <li>Generate the token, copy it (it starts with github_pat_) and paste it above.</li>
       </ol><p class="muted small">The token can only read that one repo. If you lose your phone, delete the token on GitHub.</p></details>
     </div>
@@ -1327,6 +1374,7 @@ function renderData() {
     });
   });
   wireSync(() => renderData());
+  $('#diagSend2')?.addEventListener('click', e => sendDiag(e.currentTarget));
   $('#syncEdit')?.addEventListener('click', () => { $('#syncForm').hidden = false; $('#syTok').focus(); });
   $('#syncOff')?.addEventListener('click', async () => {
     const b = $('#syncOff');
