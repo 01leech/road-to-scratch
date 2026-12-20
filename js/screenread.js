@@ -166,10 +166,14 @@ const linesOf = data => {
 };
 
 // The orange labels only, dark on white, at twice the size (the labels are small). region: [x, y, w, h] of src to use.
-const LK = 2;
+// The scale is capped so the image stays under ~3 megapixels: a whole 1080p frame at 2x (8 MP) is too much for
+// the text reader on an iPhone, which then fails without an error.
+const LK_MAX = 2, MASK_PX = 3e6;
+const maskScale = (w, h) => Math.max(0.6, Math.min(LK_MAX, Math.sqrt(MASK_PX / Math.max(1, w * h))));
 function labelMask(src, region) {
   const [rx, ry, rw, rh] = region || [0, 0, src.width, src.height];
-  const c = OffscreenCanvasOr(rw * LK, rh * LK), g = c.getContext('2d', { willReadFrequently: true });
+  const LK = maskScale(rw, rh);
+  const c = OffscreenCanvasOr(rw * LK, rh * LK), g = c.getContext('2d', { willReadFrequently: true }); c.lk = LK;
   g.drawImage(src, rx, ry, rw, rh, 0, 0, c.width, c.height);
   const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -180,6 +184,37 @@ function labelMask(src, region) {
   g.putImageData(im, 0, 0);
   return c;
 }
+// Where the orange labels are, from a small copy of the frame: [x, y, w, h] with a margin, or null.
+export function orangeBox(src) {
+  const k = Math.min(1, 270 / Math.max(src.width, src.height)), W = Math.max(1, Math.round(src.width * k)), H = Math.max(1, Math.round(src.height * k));
+  const c = OffscreenCanvasOr(W, H), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, on = new Uint8Array(W * H), or = new Uint8Array(W * H), bl = new Uint8Array(W * H);
+  for (let i = 0, q = 0; i < d.length; i += 4, q++) { const r = d[i], gg = d[i + 1], b = d[i + 2]; if (b > 90 && b > r + 30 && b > gg + 10) bl[q] = 1; else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) or[q] = 1; }
+  // label strokes are thin and sit on the blue panel: keep orange with blue within 2 px (a warm-lit wall has none)
+  let n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const q = y * W + x; if (!or[q]) continue;
+    let b = 0; for (let dy = -2; dy <= 2 && !b; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && yy < H && xx >= 0 && xx < W && bl[yy * W + xx]) { b = 1; break; } }
+    if (b) { on[q] = 1; n++; }
+  }
+  freeCanvas(c);
+  if (n < 20) return null;
+  // the labels sit in a dense block: rows, then columns, with at least a fifth of the busiest line's orange (smoothed)
+  const dense = (len, count) => {
+    const a = Array.from({ length: len }, (_, i) => count(i)), sm = a.map((_, i) => (a[i - 2] || 0) + (a[i - 1] || 0) + a[i] + (a[i + 1] || 0) + (a[i + 2] || 0));
+    const max = Math.max(...sm), keep = sm.map(v => v >= max * 0.1);
+    let lo = keep.indexOf(true), hi = keep.lastIndexOf(true);
+    return [lo, hi + 1];
+  };
+  let [y0, y1] = dense(H, y => { let c = 0; for (let x = 0; x < W; x++) c += on[y * W + x]; return c; });
+  let [x0, x1] = dense(W, x => { let c = 0; for (let y = y0; y < y1; y++) c += on[y * W + x]; return c; });
+  const mx = (x1 - x0) * 0.35 + 6, my = (y1 - y0) * 0.3 + 6;
+  x0 = Math.max(0, x0 - mx); x1 = Math.min(W, x1 + mx); y0 = Math.max(0, y0 - my); y1 = Math.min(H, y1 + my);
+  return [x0 / k, y0 / k, (x1 - x0) / k, (y1 - y0) / k].map(Math.round);
+}
+// iOS keeps a canvas's memory until it is shrunk; free the big ones as soon as they are read.
+export function freeCanvas(c) { try { c.width = c.height = 0; } catch {} }
 function OffscreenCanvasOr(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
 
 // One strip per field, each the value under its label, straightened, scaled and turned into black on white; stacked into one image.
@@ -226,9 +261,12 @@ function otsu(vals) {
 export async function readGrid(canvas, region) {
   const w = await engine();
   await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '', user_defined_dpi: '300' });
+  region ||= orangeBox(canvas) || undefined;
   const [rx, ry] = region || [0, 0];
-  const lab = await w.recognize(labelMask(canvas, region), {}, { blocks: true, text: false });
+  const mask = labelMask(canvas, region), LK = mask.lk;
+  const lab = await w.recognize(mask, {}, { blocks: true, text: false }).finally(() => freeCanvas(mask));
   const found = matchLabels(wordsOf(lab.data).map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
+  readGrid.last = { labels: Object.keys(found).length, words: wordsOf(lab.data).length, region, lk: +LK.toFixed(2) };
   if (Object.keys(found).length < 5) return null;
   const grid = fitGrid(found);
   return grid ? { grid, found } : null;
@@ -241,6 +279,7 @@ export async function readFrame(canvas, region) {
   const { sheet, keys } = valueSheet(canvas, grid);
   await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789.-LR' });
   const val = await w.recognize(sheet, {}, { blocks: true, text: false });
+  const sheetPic = readFrame.keepSheet ? sheet : (freeCanvas(sheet), null);
   const lines = linesOf(val.data);
   const readings = {};
   keys.forEach((k, i) => {
@@ -248,7 +287,7 @@ export async function readFrame(canvas, region) {
     const l = lines.filter(l => (l.y0 + l.y1) / 2 > y0 && (l.y0 + l.y1) / 2 < y1).sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0))[0];
     if (l) readings[k] = { ...parseValue(l.text, k), raw: l.text, conf: l.conf };
   });
-  return { grid, found: Object.keys(found).length, readings, sheet };
+  return { grid, found: Object.keys(found).length, readings, sheet: sheetPic };
 }
 
 // Where the panel is: [x, y, w, h], with a margin (the phone moves between frames).
@@ -272,15 +311,20 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
   const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
-  const readings = [], track = [], clubs = []; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
+  const readings = [], track = [], clubs = [], tries = []; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
   for (let i = 0; i < times.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     onProgress(i / times.length);
     await seek(v, times[i]);
     g.drawImage(v, 0, 0, canvas.width, canvas.height);
-    let r = await readFrame(canvas, region);
-    if (!r && region) r = await readFrame(canvas);
-    if (!r) { if (++misses >= 2 && !readings.length) return null; continue; }
+    const fl = { t: +times[i].toFixed(1) }; tries.push(fl);
+    let r = null;
+    try {
+      r = await readFrame(canvas, region); fl.a = readGrid.last;
+      if (!r && region) { r = await readFrame(canvas); fl.b = readGrid.last; }
+    } catch (e) { if (e && e.name === 'AbortError') throw e; fl.error = String(e && e.message || e); }
+    fl.ok = !!r;
+    if (!r) { if (++misses >= 2 && !readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
     region = panelBox(canvas, r.grid, 0.5);
     readings.push(r.readings);
     track.push([times[i], r.grid.gx, r.grid.gy]);
@@ -290,7 +334,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
     if (ci) clubPic = { strip: ci.pic, area: ci.area, miss: ci.miss };
     if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure) && voteClub(clubs).sure) break; }
   }
-  if (!readings.length) { onProgress(1); return null; }
+  if (!readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; }
   // where the screen is through the whole video (the phone moves), for cutting the replay out of it
   if (track.length) for (let t = 0.2; t < dur; t += 0.8) {
     if (track.some(k => Math.abs(k[0] - t) < 0.4)) continue;
@@ -303,7 +347,8 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   track.sort((a, b) => a[0] - b[0]);
   const sc = 1 / s; // back to the video's own pixels
   const cv = voteClub(clubs);
-  return { values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+  freeCanvas(canvas);
+  return { tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
 }
 
 // The replay speed ("x1:4") under the front replay, in grid units.

@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-z';
+export const VERSION = '2026.12.20-za';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -283,8 +283,10 @@ async function run(files, opts = {}) {
       const scr = await looksLikeScreen(v, seek); lg.screen = [...scr.at]; lg.frame = scr.pic;
       if (scr.yes) { // a video of the RangeX screen: read the shot numbers instead of tracking a body
         status('Reading the shot numbers…', 0);
-        const rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
+        let rx = await screen.readVideo(v, seek, { onProgress: p => status('Reading the shot numbers…', p), signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; console.error(e); return null; });
         if (!live()) { closeVideo(v); return 'cancelled'; }
+        await screen.stopEngine(); // free the text reader's memory before body tracking (iPhone)
+        lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
