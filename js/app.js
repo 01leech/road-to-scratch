@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-ze';
+export const VERSION = '2026.12.20-zf';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -171,7 +171,7 @@ function runLine(x) {
   if (x.error) return `${n}: stopped (${x.error})`;
   if (x.kind === 'screen') return `${n}: RangeX screen, but the shot numbers couldn't be read on this phone (skipped)`;
   if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
-  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
+  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : x.clubFrom === 'screen, one clear read' ? 'read from the screen on one frame: check it' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
   if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
   return `${n}: not finished`;
 }
@@ -288,7 +288,7 @@ async function run(files, opts = {}) {
         if (!live()) { closeVideo(v); return 'cancelled'; }
         await screen.stopEngine(); // free the text reader's memory before body tracking (iPhone)
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
-        lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, speed: rx.speed } : 'shot panel not readable';
+        lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely, speed: rx.speed } : 'shot panel not readable';
         if (rx?.panel) { settings.rxPanel = rx.panel; if (rx.gridShape) settings.rxGrid = rx.gridShape; saveKV('settings', settings); } // next video: look there first, with the grid's shape
         // clearly the RangeX screen but unreadable: tracking a body over the whole video would only find the small
         // golfer in the replay and judge a wrong swing, so stop here and say so
@@ -298,11 +298,13 @@ async function run(files, opts = {}) {
           const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
           // the club: read off the screen ("Wedge 56 (S)") when two or more frames agree; else the club picked for the video
           // (a wedge's loft then comes from the review card, remembered)
-          const fromScreen = rx.clubSure ? imp.normClub(rx.club) : '';
+          // or when the club text was legible on only one frame and nothing else read contradicts it (a phone often
+          // reads it once); the report's "Wrong club?" fixes a bad read
+          const fromScreen = rx.clubSure || rx.clubLikely ? imp.normClub(rx.club) : '';
           if (/^\d{2}°$/.test(fromScreen)) settings.rxWedge = fromScreen; else if (/H$/.test(fromScreen)) settings.rxHybrid = fromScreen;
           const shotClub = fromScreen || imp.normClub(rxClubGuess(club));
           const listClub = fromScreen ? listClubOf(fromScreen) : club;
-          lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? 'screen' : 'picked';
+          lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? (rx.clubSure ? 'screen' : 'screen, one clear read') : 'picked';
           if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
           // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
           let shotRec = null;

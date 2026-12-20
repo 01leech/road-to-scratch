@@ -52,6 +52,9 @@ cv = r.voteClub(['Wedge 56 (S)', '', 'nf Wess)']);
 ok(cv.club === '56°' && !cv.sure, 'one frame is never enough');
 cv = r.voteClub(['Wedge 56 (S)', 'Wedge 58 (S)', 'Wedge 56 (S)', 'Wedge 58 (S)']);
 ok(!cv.sure, 'a tie is not sure');
+cv = r.voteClub(['Iron 7', 'mn Front']);
+ok(cv.club === '7i' && !cv.sure && cv.likely, 'one clear read with nothing against it is likely (owner\'s IMG_5544)');
+ok(!r.voteClub(['Iron 7', 'Wedge 56 (S)']).likely, 'two different clubs: not likely');
 // labels as an iPhone read them (owner's diagnostics): SPEED as BREED, CARRY as Caney, CLUB as "C1 JB", SMASH FAC. as SMASHEAG
 {
   const rows = [[['HEIGHT'], ['Caney'], ['Tova'], ['C1', 'JB', 'BREED']], [['LAUNCH', 'ANG.'], ['ATTA', 'ANG.'], ['BADE', 'BF'], ['BALL', 'BREED']],
@@ -75,6 +78,16 @@ ok(!cv.sure, 'a tie is not sure');
   const bad = r.fitGridPrior({ carry: moved(1, 0), ballSpeed: moved(3, 1), smash: { ...moved(0, 2), cx: 900 } }, shape, W);
   ok(bad && !bad.cells.smash.partial && Math.abs(bad.cells.smash.cx - moved(0, 2).cx) < 3, 'a label that doesn\'t fit is dropped');
   ok(r.fitGridPrior({ carry: moved(1, 0), total: { ...moved(2, 0), cx: moved(1, 0).cx + 20 } }, shape, W) === null, 'two labels that don\'t fit the shape: no grid');
+  // a tilted phone: three labels fit a small turn too
+  const turn = 0.05, rot = (c, rr) => { const p = cell(c, rr), x = p.cx - 200, y = p.cy - 1100; return { ...p, cx: 230 + Math.cos(turn) * x - Math.sin(turn) * y, cy: 1080 + Math.sin(turn) * x + Math.cos(turn) * y }; };
+  const t3 = r.fitGridPrior({ carry: rot(1, 0), ballSpeed: rot(3, 1), smash: rot(0, 2) }, shape, W), wt = rot(1, 2);
+  ok(t3 && Math.hypot(t3.cells.path.cx - wt.cx, t3.cells.path.cy - wt.cy) < 3, 'three labels on a tilted phone place the grid');
+}
+// no remembered shape: the built-in RangeX layout (measured from one of the owner's videos)
+{
+  const W = 1080, [a, b, d, e] = r.RANGEX_SHAPE.map(v => v * W), at = (c, rr) => ({ cx: 300 + 0.9 * (a * c + b * rr), cy: 1200 + 0.9 * (d * c + e * rr), h: 20, w: 90 });
+  const g = r.fitGridPrior({ carry: at(1, 0), clubSpeed: at(3, 0), ballSpeed: at(3, 1) }, null, W), w = at(1, 2);
+  ok(g && Math.hypot(g.cells.path.cx - w.cx, g.cells.path.cy - w.cy) < 3, 'three labels and the built-in layout place the grid');
 }
 console.log(fail ? `${fail} FAIL` : 'all ok');
 process.exit(fail ? 1 : 0);

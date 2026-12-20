@@ -1463,6 +1463,7 @@ export default {
 "practice only": "仅练习数据",
 "practice path is {n}° in-to-out": "练习路径由内向外 {n}°",
 "pressure game": "压力游戏",
+"read from the screen on one frame: check it": "从屏幕的一帧读取：请核对",
 "restart the distance if you miss. Finish with {n} lag putts up and down a slope": "没进就从该距离重来。最后在坡上上下推 {n} 次长推收尾",
 "shoulder turn estimate {n}°": "肩部转动估算 {n}°",
 "slice": "右曲球",

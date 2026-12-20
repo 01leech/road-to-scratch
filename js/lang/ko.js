@@ -1463,6 +1463,7 @@ export default {
 "practice only": "연습 데이터만",
 "practice path is {n}° in-to-out": "연습 패스 {n}° 인-아웃",
 "pressure game": "압박 게임",
+"read from the screen on one frame: check it": "화면의 한 프레임에서 읽음: 확인하세요",
 "restart the distance if you miss. Finish with {n} lag putts up and down a slope": "놓치면 그 거리를 다시 시작하세요. 경사를 오르내리는 롱 퍼트 {n}번으로 마무리",
 "shoulder turn estimate {n}°": "어깨 회전 추정 {n}°",
 "slice": "슬라이스",
