@@ -272,7 +272,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
   const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
-  const readings = [], track = []; let pic = null, misses = 0, region = null, club = '', speed = 0;
+  const readings = [], track = [], clubs = []; let pic = null, misses = 0, region = null, speed = 0;
   for (let i = 0; i < times.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     onProgress(i / times.length);
@@ -285,7 +285,8 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
     readings.push(r.readings);
     track.push([times[i], r.grid.gx, r.grid.gy]);
     if (!pic) { pic = panelPicture(canvas, r.grid); speed = playSpeed(await readText(canvas, r.grid, SPEED_BOX, 'x1:248')); }
-    if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure)) break; }
+    clubs.push(await readClubText(canvas, r.grid).catch(() => ''));
+    if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure) && voteClub(clubs).sure) break; }
   }
   if (!readings.length) { onProgress(1); return null; }
   // where the screen is through the whole video (the phone moves), for cutting the replay out of it
@@ -299,18 +300,19 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal } = {})
   onProgress(1);
   track.sort((a, b) => a[0] - b[0]);
   const sc = 1 / s; // back to the video's own pixels
-  return { values: vote(readings), frames: readings.length, pic, club: clubFromScreen(club), clubText: club, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+  const cv = voteClub(clubs);
+  return { values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubText: cv.text, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
 }
 
-// The club name ("Wedge 56 (S)") at the top left and the replay speed ("x1:4") under the front replay, in grid units.
-const CLUB_BOX = [-1.5, -0.05, -6.4, -5.9], SPEED_BOX = [-1.55, -0.8, -1.0, -0.62];
-async function readText(canvas, grid, [c0, c1, r0, r1], whitelist) {
+// The replay speed ("x1:4") under the front replay, in grid units.
+const SPEED_BOX = [-1.55, -0.8, -1.0, -0.62];
+export async function readText(canvas, grid, [c0, c1, r0, r1], whitelist, k = 3, psm = '7') {
   const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
   const pts = [at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1)];
   const x0 = Math.max(0, Math.min(...pts.map(p => p[0]))), x1 = Math.min(canvas.width, Math.max(...pts.map(p => p[0])));
   const y0 = Math.max(0, Math.min(...pts.map(p => p[1]))), y1 = Math.min(canvas.height, Math.max(...pts.map(p => p[1])));
   if (x1 - x0 < 4 || y1 - y0 < 4) return '';
-  const k = 3, c = OffscreenCanvasOr((x1 - x0) * k + 20, (y1 - y0) * k + 20), g = c.getContext('2d', { willReadFrequently: true });
+  const c = OffscreenCanvasOr((x1 - x0) * k + 20, (y1 - y0) * k + 20), g = c.getContext('2d', { willReadFrequently: true });
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   g.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 10, 10, (x1 - x0) * k, (y1 - y0) * k);
   const im = g.getImageData(0, 0, c.width, c.height), d = im.data, vals = [];
@@ -319,22 +321,86 @@ async function readText(canvas, grid, [c0, c1, r0, r1], whitelist) {
   for (let p = 0, q = 0; p < d.length; p += 4, q++) { const x = q % c.width, y = Math.floor(q / c.width), pad = x < 10 || y < 10 || x >= c.width - 10 || y >= c.height - 10; d[p] = d[p + 1] = d[p + 2] = !pad && vals[q] > thr ? 0 : 255; }
   g.putImageData(im, 0, 0);
   const w = await engine();
-  await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: whitelist });
+  await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: whitelist });
   const r = await w.recognize(c).catch(() => null);
   return r ? r.data.text.trim() : '';
 }
+// The club name: tiny text (about 12 px tall on a 1080p phone video), so it is found inside a loose box first: the
+// band of bright rows, then the widest run of bright columns (the club icon and the tee sit apart from it). The
+// strip is enlarged smoothly to ~44 px text and handed to Tesseract as dark-on-white grey, not as hard black and
+// white, which merges the small digits (6 vs 8).
+export const CLUB_AREA = [-1.35, -0.3, -6.25, -5.76];
+export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', bin = false, info } = {}) { // bin: hard black and white (worse; kept for tests)
+  const [c0, c1, r0, r1] = box;
+  const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
+  const pts = [at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1)];
+  const x0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[0])))), x1 = Math.min(canvas.width, Math.ceil(Math.max(...pts.map(p => p[0]))));
+  const y0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[1])))), y1 = Math.min(canvas.height, Math.ceil(Math.max(...pts.map(p => p[1]))));
+  const W = x1 - x0, H = y1 - y0;
+  if (W < 20 || H < 8) return '';
+  const src = canvas.getContext('2d', { willReadFrequently: true }).getImageData(x0, y0, W, H).data;
+  const lum = new Float32Array(W * H);
+  for (let q = 0; q < W * H; q++) lum[q] = Math.min(src[q * 4], src[q * 4 + 1], src[q * 4 + 2]);
+  const thr = Math.max(otsu(Array.from(lum)), 70);
+  const on = q => lum[q] > thr;
+  // rows: the band of bright rows closest to the middle
+  const rows = []; for (let y = 0; y < H; y++) { let n = 0; for (let x = 0; x < W; x++) if (on(y * W + x)) n++; rows.push(n); }
+  const bands = []; for (let y = 0; y < H; y++) if (rows[y] > 1) { const b = bands.at(-1); if (b && y - b[1] <= 2) b[1] = y; else bands.push([y, y]); }
+  if (!bands.length) return '';
+  const mid = H / 2, band = bands.filter(b => b[1] - b[0] >= 4).sort((a, b) => Math.abs((a[0] + a[1]) / 2 - mid) - Math.abs((b[0] + b[1]) / 2 - mid))[0];
+  if (!band) return '';
+  const th = band[1] - band[0] + 1;
+  // columns inside the band: join runs closer than ~0.6 text heights, keep the widest group
+  const cols = []; for (let x = 0; x < W; x++) { let n = 0; for (let y = band[0]; y <= band[1]; y++) if (on(y * W + x)) n++; cols.push(n); }
+  const groups = []; for (let x = 0; x < W; x++) if (cols[x]) { const gp = groups.at(-1); if (gp && x - gp[1] <= Math.max(3, th * 0.3)) gp[1] = x; else groups.push([x, x]); }
+  const gx = groups.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0];
+  if (!gx || gx[1] - gx[0] < th * 1.2) return '';
+  // the band again, now only over the text's columns (the icon is taller than the text)
+  let ty0 = H, ty1 = -1; for (let y = band[0]; y <= band[1]; y++) for (let x = gx[0]; x <= gx[1]; x++) if (on(y * W + x)) { if (y < ty0) ty0 = y; if (y > ty1) ty1 = y; break; }
+  const tth = Math.max(4, ty1 - ty0 + 1);
+  const pad = Math.ceil(tth * 0.35), sx = Math.max(0, gx[0] - pad), ex = Math.min(W, gx[1] + pad + 1), sy = Math.max(0, ty0 - pad), ey = Math.min(H, ty1 + pad + 1);
+  if (info) Object.assign(info, { x: x0 + gx[0], y: y0 + ty0, w: gx[1] - gx[0] + 1, h: tth }); // where the text is (tests)
+  const k = Math.min(8, Math.max(2, 44 / tth)), P = 24;
+  const c = OffscreenCanvasOr((ex - sx) * k + 2 * P, (ey - sy) * k + 2 * P), g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(canvas, x0 + sx, y0 + sy, ex - sx, ey - sy, P, P, (ex - sx) * k, (ey - sy) * k);
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
+  let lo = 255, hi = 0; for (let y = sy; y < ey; y++) for (let x = sx; x < ex; x++) { const v = lum[y * W + x]; if (v < lo) lo = v; if (v > hi) hi = v; }
+  const span = Math.max(30, hi - lo);
+  for (let p = 0, q = 0; p < d.length; p += 4, q++) {
+    const x = q % c.width, y = (q / c.width) | 0, edge = x < P || y < P || x >= c.width - P || y >= c.height - P;
+    let v = edge ? 0 : Math.max(0, Math.min(1, (Math.min(d[p], d[p + 1], d[p + 2]) - lo) / span));
+    if (bin) v = v > (thr - lo) / span ? 1 : 0;
+    d[p] = d[p + 1] = d[p + 2] = Math.round(255 * (1 - v)); d[p + 3] = 255;
+  }
+  g.putImageData(im, 0, 0);
+  const w = await engine();
+  await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '' });
+  const r = await w.recognize(c).catch(() => null);
+  return r ? r.data.text.replace(/\s+/g, ' ').trim() : '';
+}
 export function playSpeed(t) { const m = String(t || '').match(/1\s*:\s*([248])/); return m ? +m[1] : 0; }
+// The club read on each frame -> one club. Sure when it is read the same on at least two frames and on more than
+// half of the frames where anything club-like was read; a single frame is never enough (6 and 8 look alike that small).
+export function voteClub(texts) {
+  const n = {}, txt = {};
+  for (const t of texts) { const c = clubFromScreen(t); if (c) { n[c] = (n[c] || 0) + 1; txt[c] ||= t; } }
+  const all = Object.values(n).reduce((a, b) => a + b, 0), best = Object.entries(n).sort((a, b) => b[1] - a[1])[0];
+  if (!best) return { club: '', sure: false, text: texts.find(Boolean) || '' };
+  return { club: best[0], sure: best[1] >= 2 && best[1] * 2 > all, text: txt[best[0]], votes: best[1], of: all };
+}
 // RangeX's club names -> the app's ("Wedge 56 (S)" -> 56°, "Iron 7" -> 7i, "Driver"). '' when unreadable.
 export function clubFromScreen(t) {
-  const s = String(t || '').toLowerCase().replace(/[()]/g, ' ');
+  // OCR slips on this tiny text: a dropped first letter ("ron 7"), M for H ("Mybrid"), 0 for o ("W00d")
+  const s = String(t || '').toLowerCase().replace(/[()\[\]|]/g, ' ').replace(/(?<=[a-z])0|0(?=[a-z])/g, 'o');
   let m;
-  if (/driver/.test(s)) return 'Driver';
-  if ((m = s.match(/wedge\s*(\d{2})/) || s.match(/(\d{2})\s*(?:°|deg)?\s*wedge/))) return m[1] + '°';
+  if (/dri?ver|\bdr\b/.test(s)) return 'Driver';
+  if ((m = s.match(/w?edge\s*(\d{2})/) || s.match(/(\d{2})\s*(?:°|deg)?\s*w?edge/))) return +m[1] >= 44 && +m[1] <= 64 ? m[1] + '°' : '';
   if (/\bpw\b|pitching/.test(s)) return 'PW';
   if (/\bsw\b|sand/.test(s)) return 'SW';
-  if ((m = s.match(/iron\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*iron/) || s.match(/\b(\d)\s*i\b/))) return m[1] + 'i';
-  if ((m = s.match(/wood\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*wood/) || s.match(/\b(\d)\s*w\b/))) return m[1] + 'W';
-  if ((m = s.match(/(?:hybrid|utility)\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*(?:hybrid|utility|h)\b/))) return m[1] + 'H';
+  if ((m = s.match(/i?r[oa]n\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*i?r[oa]n/) || s.match(/\b(\d)\s*i\b/))) return m[1] + 'i';
+  if ((m = s.match(/w[oa]{1,2}d\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*w[oa]{1,2}d/) || s.match(/\b(\d)\s*w\b/))) return m[1] + 'W';
+  if ((m = s.match(/(?:[hm]?ybr?id|utility)\s*(\d)\b/) || s.match(/\b(\d)\s*-?\s*(?:[hm]ybr?id|utility|h)\b/))) return m[1] + 'H';
   return '';
 }
 

@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-t';
+export const VERSION = '2026.12.20-u';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -197,7 +197,7 @@ async function run(files, opts = {}) {
   const { openVideo, closeVideo, trackVideo, trackOutlines, grabFrame, seek } = await import('./pose.js');
   const id = uid();
   let readShots = 0, savedShots = 0;
-  const simSess = {}, simMissed = [];
+  const simSess = {}, simMissed = [], clubNotes = [];
   const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   try {
@@ -220,7 +220,13 @@ async function run(files, opts = {}) {
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
           const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
-          const shotClub = imp.normClub(rxClubGuess(club)); // the club picked for the video (the club name on the screen is too small to read reliably); a wedge's loft is asked once, then remembered
+          // the club: read off the screen ("Wedge 56 (S)") when two or more frames agree; else the club picked for the video
+          // (a wedge's loft then comes from the review card, remembered)
+          const fromScreen = rx.clubSure ? imp.normClub(rx.club) : '';
+          if (/^\d{2}°$/.test(fromScreen)) settings.rxWedge = fromScreen; else if (/H$/.test(fromScreen)) settings.rxHybrid = fromScreen;
+          const shotClub = fromScreen || imp.normClub(rxClubGuess(club));
+          const listClub = fromScreen ? listClubOf(fromScreen) : club;
+          if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
           // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
           let shotRec = null;
           if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
@@ -243,7 +249,7 @@ async function run(files, opts = {}) {
             if (!live()) { closeVideo(v); return 'cancelled'; }
             const res = analyze(tr.frames, tr.fps * rx.speed, { view });
             if (!res.swings.length) { simMissed.push(what); continue; }
-            const S = simSess[view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
+            const S = simSess[view + '|' + (shotClub || club)] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
             const ck = S.clips.length, key = `${S.id}:${ck}`;
             liveClips.set(key, file);
             if (settings.saveVideo && !videoKey) { await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.')); videoKey = key; }
@@ -321,7 +327,7 @@ async function run(files, opts = {}) {
     for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
     if (simLast || savedShots) sessions.sort((a, b) => b.date - a.date);
     if (!session.swings.length && (simLast || readShots || savedShots)) {
-      const parts = [savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
+      const parts = [clubNotes.length && `Club read from the screen: ${clubNotes.join(', ')}.`, savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
       setT(simLast ? 'Swing analysed' : readShots ? 'Shot numbers read' : 'Shot numbers saved');
       status(parts.join(' ') || 'Done.', 1); doneUI(false); busy = null;
       if (opts.stay) return simLast ? 'done:' + simLast : 'read';
@@ -750,6 +756,15 @@ async function looksLikeScreen(v, seek) {
     return blue / n > 0.08 && orange / n > 0.003;
   } catch { return false; }
 }
+// A club read off the RangeX screen (practice names: 56°, 7i, 3W, 4H, PW, Driver) -> the swing list's names.
+function listClubOf(c) {
+  let m;
+  if (c === 'Driver') return 'Driver';
+  if ((m = /^(\d)i$/.exec(c))) return CLUB_LIST.includes(m[1] + '-iron') ? m[1] + '-iron' : +m[1] < 4 ? 'Hybrid' : 'Wedge';
+  if (/W$/.test(c)) return '3-wood';
+  if (/H$/.test(c)) return 'Hybrid';
+  return 'Wedge';
+}
 // The Drive list's club names -> practice club names; for wedges, the loft typed last time.
 function rxClubGuess(club) {
   const m = /^(\d)-(iron|wood)$/.exec(club);
@@ -874,7 +889,7 @@ async function drawDrive(refresh) {
   const seen = f => driveCfg.done?.[f.id] ? 'analysed' : driveCfg.hidden?.[f.id] ? 'hidden' : '';
   const fresh = drv.files.filter(f => !seen(f)), shown = drv.all ? drv.files : fresh, old = drv.files.length - fresh.length;
   const pick = f => drv.club[f.id] || driveCfg.done?.[f.id]?.club || settings.club;
-  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Tap a picture to watch the video. Pick the club for each one, untick any you want to skip, then analyse.' : 'No new videos.'}</p>
+  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Tap a picture to watch the video. Pick the club for each one, untick any you want to skip, then analyse. Videos of the RangeX screen take the club shown on the screen.' : 'No new videos.'}</p>
     <div class="vlist">${shown.map(f => `<div class="vrow" data-id="${esc(f.id)}">
       <button class="vthumb" data-watch aria-label="Watch the video">${f.thumb ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<span class="vplayi" aria-hidden="true">▶</span></button>
       <label class="check"><input type="checkbox" data-on ${drv.off[f.id] || seen(f) ? '' : 'checked'}><span><b>${esc(f.name)}</b><br><span class="muted small">${f.created ? esc(new Date(f.created).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''}${f.ms ? ' · ' + fmtDur(f.ms) : ''}${f.size ? ' · ' + fmtSize(f.size) : ''}${seen(f) ? ` · <span class="tag">${seen(f) === 'analysed' ? 'Analysed' : 'Hidden'}</span>` : ''}</span></span></label>

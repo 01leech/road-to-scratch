@@ -44,5 +44,13 @@ ok(vt.carry.sure && !vt.launch.sure, 'single picture: low-confidence reading mar
 const s = r.toShot({ carry: 15.1, total: 25.8, height: 3.3, ballSpeed: 27.6, path: -5, spin: 1605, sideSpin: 204 }, { club: '56°', metres: true, date: '2026-12-15' });
 ok(s.carry === 16.5 && s.total === 28.2 && s.height === 3.6 && s.ballSpeed === 27.6 && s.path === -5 && s.date === '2026-12-15' && s.club === '56°' && !('sideSpin' in s) && s.spinAxis === 7.2, 'shot in yards and mph, spin axis from side spin');
 ok(r.toShot({ carry: 150 }, { metres: false }).carry === 150, 'yards kept');
+// club name off the screen, voted over frames
+ok(r.clubFromScreen('Wedge 56 (S)') === '56°' && r.clubFromScreen('Wedge 56 (5)') === '56°' && r.clubFromScreen('Iron 7') === '7i' && r.clubFromScreen('Driver') === 'Driver' && r.clubFromScreen('Wess)') === '', 'club names');
+let cv = r.voteClub(['Wedge 56 (S)', 'Wedge 58 (S)', 'Wedge 56 (S)']);
+ok(cv.club === '56°' && cv.sure, 'two of three frames agree: sure');
+cv = r.voteClub(['Wedge 56 (S)', '', 'nf Wess)']);
+ok(cv.club === '56°' && !cv.sure, 'one frame is never enough');
+cv = r.voteClub(['Wedge 56 (S)', 'Wedge 58 (S)', 'Wedge 56 (S)', 'Wedge 58 (S)']);
+ok(!cv.sure, 'a tie is not sure');
 console.log(fail ? `${fail} FAIL` : 'all ok');
 process.exit(fail ? 1 : 0);
