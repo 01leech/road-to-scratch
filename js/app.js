@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-y';
+export const VERSION = '2026.12.20-z';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -183,6 +183,8 @@ async function diagText() {
 
 // Everything Claude needs to see what happened, written to the owner's private data repo when they tap
 // "Send diagnostics to Claude". Never any token. Key frames only for the last run's reports (or the newest).
+const isoOf = t => { const d = new Date(t); return isNaN(d) ? t : d.toISOString(); };
+const safe = (f, fb = null) => { try { return f(); } catch (e) { return { error: String(e && e.message || e) }; } };
 async function buildDiag() {
   const { diag } = await import('./pose.js');
   const lastRun = runLog.length ? { videos: runLog } : await store.get('kv', 'lastRun').catch(() => null);
@@ -191,35 +193,41 @@ async function buildDiag() {
   const runIds = new Set((lastRun?.videos || []).flatMap(x => x.reports || []));
   const picIds = new Set(runIds.size ? runIds : sessions.slice(0, 4).map(x => x.id));
   let pics = 0;
-  const sess = sessions.slice(0, 30).map(x => ({
-    id: x.id, name: x.name, date: new Date(x.date).toISOString(), club: x.club, view: x.view, sim: !!x.sim, swingCount: x.swingCount, detected: x.detected,
+  const sess = sessions.slice(0, 30).map(x => safe(() => ({
+    id: x.id, name: x.name, date: isoOf(x.date), club: x.club, view: x.view, sim: !!x.sim, swingCount: x.swingCount, detected: x.detected,
     clips: x.clips.map(c => ({ name: c.name, fps: c.fps, timeScale: c.timeScale, w: c.w, h: c.h, duration: c.duration, pane: c.pane, crop: c.crop?.length })),
     rx: x.rx, rejected: (x.rejected || []).slice(0, 10), faults: (x.faults || []).map(f => ({ id: f.id, score: r2(f.score), sev: f.severity })), summary: rnd(x.summary),
     swings: x.swings.map(w => ({ clip: w.clip, start: w.start, address: w.address, top: w.top, impact: w.impact, finish: w.finish, end: w.end, practice: w.practice, shot: w.shot, low: w.lowConfidence, metrics: rnd(w.metrics),
       frames: picIds.has(x.id) && pics < 60 && w.shots ? (pics += 4, Object.fromEntries(['address', 'top', 'impact', 'finish'].map(k => [k, w.shots[k]]))) : undefined })),
-  }));
-  const est = await navigator.storage?.estimate?.().catch(() => null);
+  })));
+  const est = await Promise.resolve(navigator.storage?.estimate?.()).catch(() => null);
   return {
     kind: 'swing-lab-diagnostics', at: new Date().toISOString(), version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
     screen: [innerWidth, innerHeight, devicePixelRatio], storage: est && { usedMB: Math.round(est.usage / 1e6), quotaMB: Math.round(est.quota / 1e6) },
     settings, job: { title: job.title, text: job.text, busy: !!busy },
-    drive: driveCfg && { folder: driveCfg.folderName, signedIn: driveTokenOk(), error: driveCfg.error, done: Object.entries(driveCfg.done || {}).slice(-40).map(([id, d]) => ({ id, ...d, at: new Date(d.at).toISOString() })), hidden: Object.keys(driveCfg.hidden || {}).length, listed: drv.files?.map(f => ({ id: f.id, name: f.name, mb: Math.round((+f.size || 0) / 1e6), created: f.created })) },
-    sync: syncCfg && { repo: syncCfg.repo, path: syncCfg.path, last: syncCfg.last && new Date(syncCfg.last).toISOString(), error: syncCfg.error },
+    drive: driveCfg && safe(() => ({ folder: driveCfg.folderName, signedIn: driveTokenOk(), error: driveCfg.error, done: Object.entries(driveCfg.done || {}).slice(-40).map(([id, d]) => ({ id, ...d, at: isoOf(d.at) })), hidden: Object.keys(driveCfg.hidden || {}).length, listed: drv.files?.map(f => ({ id: f.id, name: f.name, mb: Math.round((+f.size || 0) / 1e6), created: f.created })) })),
+    sync: syncCfg && { repo: syncCfg.repo, path: syncCfg.path, last: syncCfg.last && isoOf(syncCfg.last), error: syncCfg.error },
     lastRun, rxPending, sessions: sess,
-    practice: { sessions: rangeSessions.length, shots: rangeSessions.reduce((a, r) => a + r.shots.length, 0), recent: rangeSessions.slice(-2).map(r => ({ name: r.name, date: r.date, shots: r.shots })) },
+    practice: safe(() => ({ sessions: rangeSessions.length, shots: rangeSessions.reduce((a, r) => a + r.shots.length, 0), recent: rangeSessions.slice(-2).map(r => ({ name: r.name, date: r.date, shots: r.shots })) })),
     pose: diag,
   };
 }
 async function sendDiag(btn) {
   const was = btn.textContent; btn.disabled = true; btn.textContent = 'Sending…';
+  let msg, ok = false;
   try {
-    if (!syncCfg?.token) { toast('Set up "Sync from your data repo" on the Data tab first.'); return; }
-    const d = await buildDiag();
-    const r = await repoSync.putFile(syncCfg, repoSync.DIAG_PATH, JSON.stringify(d, null, 1), `Swing Lab diagnostics ${d.at} (${VERSION})`);
-    if (r.error) { toast(r.error); $('#jobS') && btn.id === 'diagSend' && ($('#jobS').textContent = r.error); }
-    else toast('Sent. Tell Claude "diagnostics sent".');
-  } catch (e) { toast('Could not send: ' + (e.message || e)); }
-  finally { btn.disabled = false; btn.textContent = was; }
+    if (!syncCfg?.token) msg = 'Set up "Sync from your data repo" on the Data tab first.';
+    else {
+      const d = await buildDiag();
+      const r = await repoSync.putFile(syncCfg, repoSync.DIAG_PATH, JSON.stringify(d, null, 1), `Swing Lab diagnostics ${d.at} (${VERSION})`);
+      ok = !r.error; msg = r.error || `Sent to ${syncCfg.repo} at ${new Date().toLocaleTimeString(i18n.locale(), { hour: 'numeric', minute: '2-digit' })}. Tell Claude "diagnostics sent".`;
+    }
+  } catch (e) { msg = 'Could not send: ' + (e && e.message || e); }
+  btn.disabled = false; btn.textContent = was;
+  const out = document.createElement('p'); out.className = 'qfb ' + (ok ? 'good' : 'bad'); out.textContent = msg;
+  btn.parentElement.querySelectorAll('.diagres').forEach(x => x.remove()); out.classList.add('diagres');
+  btn.insertAdjacentElement('afterend', out);
+  toast(msg);
 }
 
 // Cancel always frees the app, even if a step is stuck and never answers.
