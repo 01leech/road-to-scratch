@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-w';
+export const VERSION = '2026.12.20-x';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -161,7 +161,7 @@ function paintJob() {
   card.querySelector('.progress').classList.toggle('wait', job.wait);
   $('#cancel').hidden = !busy;
   const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag && !(runLog.length && !busy);
-  const l = $('#jobLog'); if (l) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); l.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}</li>`).join(''); }
+  const l = $('#jobLog'); if (l) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); l.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}${(x.reports || []).filter(r => sessions.some(q => q.id === r)).map((r, i, a) => ` <a href="#session-${esc(r)}">${a.length > 1 ? (sessions.find(q => q.id === r).view === 'fo' ? 'face-on' : 'down the line') : 'open report'}</a>`).join(' ·')}</li>`).join(''); }
 }
 // One line per video for the finished card.
 function runLine(x) {
@@ -271,6 +271,7 @@ async function run(files, opts = {}) {
             if (!res.swings.length) { simMissed.push(what); continue; }
             const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
             const ck = S.clips.length, key = `${S.id}:${ck}`;
+            (lg.reports ||= []).push(S.id);
             liveClips.set(key, file);
             if (settings.saveVideo && !videoKey) { await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.')); videoKey = key; }
             S.clips.push({ key, videoKey: videoKey || key, name: file.name, fps: tr.fps, timeScale: rx.speed, w: tr.width, h: tr.height, duration: tr.duration, view, pane, crop: crop.keys });
@@ -292,7 +293,7 @@ async function run(files, opts = {}) {
       const tr = await (window.__fakeTrack || trackVideo)(v, { quality: settings.quality, onProgress: status, signal: me.signal });
       if (!live()) { closeVideo(v); return 'cancelled'; }
       const nDet = tr.frames.filter(Boolean).length;
-      lg.kind = 'swing video'; lg.body = +(nDet / (tr.frames.length || 1)).toFixed(2);
+      lg.kind = 'swing video'; lg.reports = [id]; lg.body = +(nDet / (tr.frames.length || 1)).toFixed(2);
       session.detected = Math.max(session.detected || 0, nDet / (tr.frames.length || 1));
       status('Finding swings and measuring…', 1);
       const res = analyze(tr.frames, tr.fps, { view: settings.view });
@@ -355,7 +356,8 @@ async function run(files, opts = {}) {
       status(parts.join(' ') || 'Done.', 1); doneUI(false); busy = null;
       if (opts.stay) return simLast ? 'done:' + simLast : 'read';
       drawRx();
-      if (simLast && (!location.hash || location.hash === '#analyze') && !readShots) location.hash = 'session-' + simLast;
+      if (simLast && (!location.hash || location.hash === '#analyze') && !readShots && files.length === 1) location.hash = 'session-' + simLast;
+      else if (files.length > 1) $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       else if (readShots) $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return simLast ? 'done:' + simLast : 'read';
     }
@@ -566,7 +568,8 @@ async function renderSession(id) {
     $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
       <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button> <button class="btn small ghost" id="shotCopy">Copy shot details for Claude</button>`;
     $('#shotCopy').addEventListener('click', async () => {
-      const t = JSON.stringify({ app: VERSION, fps: s.clips.map(c => c.fps), swings: s.swings.map((x, k) => ({ n: k + 1, clip: x.clip, practice: shot.isPractice(x), set: x.practice, ...(x.shot || {}) })) });
+      const lastRun = runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null))?.videos;
+      const t = JSON.stringify({ app: VERSION, report: { name: s.name, club: s.club, sim: !!s.sim, view: s.view, clips: s.clips.map(c => c.name), rx: (s.rx || []).map(x => x.club) }, fps: s.clips.map(c => c.fps), swings: s.swings.map((x, k) => ({ n: k + 1, clip: x.clip, practice: shot.isPractice(x), set: x.practice, ...(x.shot || {}) })), lastRun });
       try { await navigator.clipboard.writeText(t); toast('Copied. Paste it into your chat with Claude.'); } catch { prompt('Copy this:', t); }
     });
     $('#shotFlip').addEventListener('click', async () => {
@@ -1031,6 +1034,7 @@ async function driveAnalyse(chosen) {
   }
   if (readAny) { if ($('#drvList')) drawDrive(); drawRx(); $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); if (lastId) toast(made > 1 ? `${made} sessions saved; open them from Progress` : 'Swing session saved; open it from Progress'); return; }
   if (!lastId) { if ($('#drvList')) drawDrive(); return; }
+  if (runLog.length > 1 && (!location.hash || location.hash === '#analyze')) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (!location.hash || location.hash === '#analyze') location.hash = made > 1 ? 'progress' : 'session-' + lastId;
   else toast('Analysis finished: open it from Progress.');
   if (made > 1) toast(`${made} sessions saved, one per club`);
