@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-s';
+export const VERSION = '2026.12.20-t';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -411,7 +411,11 @@ async function renderSession(id) {
   // simulator sessions: the ball numbers from the same video, read together with the faults from both replays
   const twin = s.sim ? sessions.find(x => x.sim && x !== s && x.view !== s.view && Math.abs(x.date - s.date) < 2000 && x.clips[0]?.name === s.clips[0]?.name) : null;
   const ball = s.sim && s.rx?.length ? avgShot(s.rx) : null;
-  const simNotes = ball ? simInsights({ shot: ball, faults: [...s.faults, ...(twin?.faults || [])], views: [s.view, twin?.view].filter(Boolean), club: ball.club, handed: s.handed }) : [];
+  // full swing or chip: the hand height at the top from either angle; the golfer's usual speed with this club from Practice
+  const tops = [s, twin].filter(Boolean).map(x => x.summary?.hand_height_top?.mean).filter(Number.isFinite);
+  const speeds = ball ? rangeSessions.flatMap(r => r.shots).filter(x => x.club === ball.club && Number.isFinite(x.clubSpeed)).map(x => x.clubSpeed).sort((a, b) => a - b) : [];
+  const usualSpeed = speeds.length >= 5 ? speeds[speeds.length >> 1] : undefined;
+  const simNotes = ball ? simInsights({ shot: ball, faults: [...s.faults, ...(twin?.faults || [])], views: [s.view, twin?.view].filter(Boolean), club: ball.club, handed: s.handed, handTop: tops.length ? Math.max(...tops) : undefined, usualSpeed }) : [];
   const boosts = { ...practiceInsights(rangeSessions, s.handed).boosts };
   for (const n of simNotes) if (n.fault && n.tone === 'work' && s.faults.some(f => f.id === n.fault)) { const b = boosts[n.fault] = { score: (boosts[n.fault]?.score || 0) + 2, why: [...(boosts[n.fault]?.why || [])] }; b.why.push(`RangeX: ${n.title.toLowerCase()}`); }
   const prios = applyPractice(priorities(s.faults, stats, s.handed), boosts);

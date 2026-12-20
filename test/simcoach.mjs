@@ -23,8 +23,19 @@ ok(n.every(x => x.tone !== 'work') && ids(n).includes('path_ok') && ids(n).inclu
 n = simInsights({ shot: { club: 'Driver', carry: 230, attack: -3.5, path: 0, faceToPath: 0, smash: 1.46 }, views: ['dtl'] });
 ok(ids(n).includes('aoa_drv'), 'driver hitting down');
 const chip = { club: '56°', carry: 16.5, total: 28.2, smash: 1.01, attack: -4.9, path: -5, face: 1.5, faceToPath: 6.5 };
-n = simInsights({ shot: chip, faults: [{ id: 'over_the_top' }], views: ['dtl'] });
-ok(n.length === 1 && n[0].id === 'short' && n[0].tone === 'info', 'a chip is not diagnosed as a slice');
+n = simInsights({ shot: chip, faults: [{ id: 'over_the_top' }], views: ['dtl'], handTop: -0.8 });
+ok(n.length === 1 && n[0].id === 'short' && n[0].tone === 'info', 'a chip (short backswing on video) is not diagnosed as a slice');
+// the owner's full 56° wedge: 15 m carry, 27 mph, smash 1.01, top of the backswing not on video
+const wedge = { club: '56°', carry: 16.5, clubSpeed: 27.2, ballSpeed: 27.5, smash: 1.01, attack: -4.9, path: -5, face: 1.5, faceToPath: 6.5 };
+n = simInsights({ shot: wedge, faults: [], views: ['dtl'] });
+ok(n[0].id === 'misread' && ids(n).includes('size') && !ids(n).includes('short'), 'short carry alone is not a chip: full swing, numbers flagged');
+ok(!ids(n).includes('strike'), 'no smash lecture on a flagged shot');
+n = simInsights({ shot: wedge, faults: [], views: ['dtl'], handTop: 0.1 });
+ok(n[0].id === 'misread' && !ids(n).includes('size') && /video shows a full swing/.test(n[0].text), 'hands above the shoulders: full swing by video');
+n = simInsights({ shot: { ...wedge, clubSpeed: 25 }, views: ['dtl'], usualSpeed: 45 });
+ok(n[0].id === 'misread' && /45 mph for you/.test(n[0].text), 'uses the golfer\'s usual speed');
+n = simInsights({ shot: { ...full7 }, views: ['dtl'] });
+ok(ids(n).includes('size') && !ids(n).includes('misread'), 'normal full shot: assumed full, no flag');
 ok(simInsights({ shot: { ...full7, path: 5 }, faults: [], views: [], handed: 'left' })[0].id === 'path_out', 'left-hander mirrored');
 ok(simInsights({ shot: null }).length === 0, 'no shot, no notes');
 

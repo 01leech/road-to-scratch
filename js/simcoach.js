@@ -8,19 +8,43 @@ const fin = Number.isFinite;
 const r1 = v => (Math.round(v * 10) / 10).toFixed(1);
 const lr = (v, flip) => `${r1(Math.abs(v))}° ${v * flip < 0 ? 'out-to-in' : 'in-to-out'}`;
 
+// Lowest club speed (mph) of a full swing, by club type, when the golfer's own usual speed isn't known yet.
+export const FULL_SPEED = { driver: 80, wood: 72, iron: 62, wedge: 52, other: 50 };
+
+// Full swing or a partial one (chip, pitch, half swing)? Only the video decides: hands at or above shoulder height
+// at the top is a full swing. A short carry or a low club speed alone doesn't make a swing partial (a heavy strike
+// or a misread does that too), so without the top of the backswing on video the swing is taken as full.
+// Returns { size: 'full' | 'part', by: 'video' | 'assumed', handTop }
+export function swingSize({ handTop } = {}) {
+  if (fin(handTop)) return { size: handTop >= -0.25 ? 'full' : 'part', by: 'video', handTop };
+  return { size: 'full', by: 'assumed' };
+}
+
 // shot: one simulator shot (yards, mph, right = positive). faults: [{ id }] found in the video(s) of that swing.
-// views: which camera angles were analysed ('dtl', 'fo'). Returns [{ id, title, text, fault, check, tone }].
-export function simInsights({ shot, faults = [], views = [], club = '', handed = 'right' }) {
+// views: which camera angles were analysed ('dtl', 'fo'). handTop: hand height at the top (torso lengths above the
+// shoulders) from the video; usualSpeed: the golfer's usual club speed with this club.
+// Returns [{ id, title, text, fault, check, tone }].
+export function simInsights({ shot, faults = [], views = [], club = '', handed = 'right', handTop, usualSpeed }) {
   if (!shot) return [];
   const out = [], flip = handed === 'left' ? -1 : 1, kind = clubKind(club || shot.club), T = TARGETS[kind] || {};
   const has = id => faults.some(f => f.id === id);
   const sawDTL = views.includes('dtl'), sawFO = views.includes('fo');
   const p = fin(shot.path) ? shot.path * flip : NaN, ftp = fin(shot.faceToPath) ? shot.faceToPath * flip : fin(shot.face) && fin(shot.path) ? (shot.face - shot.path) * flip : NaN;
-  const short = fin(shot.carry) && ((kind === 'wedge' && shot.carry < 50) || shot.carry < 60);
+  const size = swingSize({ handTop });
+  const short = size.size === 'part';
   const add = (o) => out.push({ tone: 'work', ...o });
+  // A full swing that the ball numbers don't fit: a very heavy strike, or the simulator misread the shot.
+  const ref = fin(usualSpeed) ? usualSpeed : FULL_SPEED[kind] || 50;
+  const offShot = !short && fin(shot.clubSpeed) && shot.clubSpeed < ref * 0.6;
+  if (offShot) {
+    out.push({ id: 'misread', tone: 'work', title: 'Full swing, but the ball numbers don\'t fit it',
+      text: `${size.by === 'video' ? 'The video shows a full swing (hands above your shoulders at the top)' : 'Taken as a full swing'}, but RangeX recorded ${r1(shot.clubSpeed)} mph of club speed${fin(shot.carry) ? ` and ${Math.round(shot.carry)} yd of carry` : ''}${fin(shot.smash) ? `, smash ${shot.smash}` : ''}. A full swing with this club ${fin(usualSpeed) ? `is usually about ${Math.round(usualSpeed)} mph for you` : `is normally ${ref}+ mph`}. Either the club hit the mat well before the ball (very heavy) or RangeX misread the shot. ${fin(shot.smash) && shot.smash < 1.1 ? 'The low smash points to a heavy strike.' : ''} Take this shot's numbers with caution.`,
+      check: 'Look at the replay at impact: a divot or mat slap before the ball means heavy; a clean strike means the reading was off, and you can delete the shot in Practice.' });
+  }
   // A chip or pitch: an open face and a leftward path are often how it's played, so only full swings get judged on them.
   if (short) {
-    out.push({ id: 'short', tone: 'info', title: 'A short shot', text: `${fin(shot.carry) ? Math.round(shot.carry) + ' yd carry' : 'Short carry'}: on chips and pitches an open face and a path to the left are often deliberate, and smash and launch run low, so these numbers aren't judged as faults. ${fin(p) ? `Path ${r1(Math.abs(shot.path))}° ${p < 0 ? 'out-to-in' : 'in-to-out'}` : ''}${fin(ftp) ? `, face ${r1(Math.abs(ftp))}° ${ftp > 0 ? 'open' : 'closed'} to it` : ''}${fin(shot.attack) ? `, attack ${r1(shot.attack)}°` : ''}. Film full swings with this club to diagnose the swing.` });
+    const how = 'The video shows a short backswing (hands below your shoulders at the top)';
+    out.push({ id: 'short', tone: 'info', title: 'A partial swing', text: `${how}, so this reads as a chip, pitch or half swing. On those an open face and a path to the left are often deliberate, and smash and launch run low, so these numbers aren't judged as faults. ${fin(p) ? `Path ${r1(Math.abs(shot.path))}° ${p < 0 ? 'out-to-in' : 'in-to-out'}` : ''}${fin(ftp) ? `, face ${r1(Math.abs(ftp))}° ${ftp > 0 ? 'open' : 'closed'} to it` : ''}${fin(shot.attack) ? `, attack ${r1(shot.attack)}°` : ''}.`, size: 'part', by: size.by });
     if (fin(shot.attack) && shot.attack > 0 && (kind === 'wedge' || kind === 'iron')) add({ id: 'aoa_up', fault: has('hanging_back') ? 'hanging_back' : '', title: `Attack ${r1(shot.attack)}°: scooping the chip`, text: 'Even on a chip the club should still be travelling down at impact. Weight on the lead foot, hands slightly ahead of the ball.', check: 'Attack angle below 0° on RangeX for 8 of 10 chips.' });
     return out;
   }
@@ -68,7 +92,7 @@ export function simInsights({ shot, faults = [], views = [], club = '', handed =
   }
 
   // Strike (full shots only: short pitches and chips have naturally low smash)
-  if (fin(shot.smash) && T.smash && !short) {
+  if (fin(shot.smash) && T.smash && !short && !offShot) {
     const [good, low] = T.smash;
     if (shot.smash < low) add({ id: 'strike', fault: has('early_extension') ? 'early_extension' : has('posture_loss_backswing') ? 'posture_loss_backswing' : '', title: `Smash ${shot.smash}: off-centre strike`,
       text: `${club || shot.club} strikes from the centre usually make ${good}+. ${has('early_extension') ? 'The video shows your hips moving toward the ball, which pushes the hands out and the strike to the heel.' : has('posture_loss_backswing') ? 'The video shows you losing posture in the backswing, which moves the strike around.' : 'Spray foot powder on the face to see where you strike.'}`,
@@ -76,6 +100,7 @@ export function simInsights({ shot, faults = [], views = [], club = '', handed =
     else if (shot.smash >= good) add({ id: 'strike_ok', tone: 'good', title: 'Centred strike', text: `Smash ${shot.smash}: that's a centred strike for this club.` });
   }
 
+  if (size.by === 'assumed' && (sawDTL || sawFO)) out.push({ id: 'size', tone: 'info', title: 'Judged as a full swing', text: 'The replay in this video doesn\'t show the top of the backswing, so the swing is taken as a full one. Film the whole replay and the video will tell full swings from chips and pitches by itself.' });
   if (!sawDTL && !sawFO) out.push({ id: 'noview', tone: 'info', title: 'No swing measured', text: 'The replay in this video didn\'t show a full swing, so these notes come from the ball numbers alone. Film the whole replay, from address to finish.' });
   return out;
 }
