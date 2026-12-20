@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-u';
+export const VERSION = '2026.12.20-v';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -249,7 +249,7 @@ async function run(files, opts = {}) {
             if (!live()) { closeVideo(v); return 'cancelled'; }
             const res = analyze(tr.frames, tr.fps * rx.speed, { view });
             if (!res.swings.length) { simMissed.push(what); continue; }
-            const S = simSess[view + '|' + (shotClub || club)] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
+            const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
             const ck = S.clips.length, key = `${S.id}:${ck}`;
             liveClips.set(key, file);
             if (settings.saveVideo && !videoKey) { await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.')); videoKey = key; }
@@ -322,12 +322,13 @@ async function run(files, opts = {}) {
       if (settings.saveVideo) await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.'));
       closeVideo(v);
     }
-    // sessions from the simulator's replays: one per camera angle
+    // sessions from the simulator's replays: one per video and camera angle
     let simLast = null;
     for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
     if (simLast || savedShots) sessions.sort((a, b) => b.date - a.date);
     if (!session.swings.length && (simLast || readShots || savedShots)) {
-      const parts = [clubNotes.length && `Club read from the screen: ${clubNotes.join(', ')}.`, savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
+      const nSim = new Set(Object.keys(simSess).map(k => k.split('|')[0])).size;
+      const parts = [nSim > 1 && `${nSim} RangeX videos analysed, each with its own report (see Progress).`, clubNotes.length && `Club read from the screen: ${clubNotes.join(', ')}.`, savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
       setT(simLast ? 'Swing analysed' : readShots ? 'Shot numbers read' : 'Shot numbers saved');
       status(parts.join(' ') || 'Done.', 1); doneUI(false); busy = null;
       if (opts.stay) return simLast ? 'done:' + simLast : 'read';
@@ -521,6 +522,22 @@ async function renderSession(id) {
     sessions = sessions.filter(x => x !== s);
     location.hash = 'progress';
   });
+  if ($('#simClubBtn')) {
+    const both = [s, twin].filter(Boolean);
+    $('#simClubBtn').addEventListener('click', () => { $('#simClubRow').hidden = !$('#simClubRow').hidden; $('#simClubIn').focus(); });
+    $('#simClubSave').addEventListener('click', async () => {
+      const v = $('#simClubIn').value.trim(); if (!imp.normClub(v)) return;
+      await fixSimClub(both, v); toast('Club changed on this swing and in Practice'); renderSession(s.id);
+    });
+    $('#simDrop').addEventListener('click', async () => {
+      const b = $('#simDrop'), m = rangeMatches(s.rx);
+      if (!m.length) return;
+      if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to remove'; return; }
+      for (const { r, shot: x } of m) r.shots = r.shots.filter(y => y !== x);
+      rangeSessions = rangeSessions.filter(r => r.shots.length);
+      await saveKV('range', rangeSessions); b.textContent = 'Removed from Practice'; b.disabled = true;
+    });
+  }
   const shotLine = i => {
     const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
     $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
@@ -551,6 +568,25 @@ function avgShot(list) {
   return out;
 }
 const lrTxt = v => !Number.isFinite(v) ? '–' : v === 0 ? '0°' : `${Math.abs(v).toFixed(1)}° ${v < 0 ? 'L' : 'R'}`;
+// The practice shots (kv range) that came from these RangeX numbers: same club and the same measured numbers.
+function rangeMatches(rx = []) {
+  const out = [], same = (a, b) => ['carry', 'ballSpeed', 'clubSpeed', 'spin'].every(k => a[k] === b[k] || (!Number.isFinite(a[k]) && !Number.isFinite(b[k])));
+  for (const x of rx) for (const r of rangeSessions) { const i = r.shots.findIndex(y => y.club === x.club && same(x, y) && !out.some(o => o.shot === y)); if (i >= 0) { out.push({ r, shot: r.shots[i] }); break; } }
+  return out;
+}
+// Correct the club of a simulator swing: both camera angles' sessions and the shots in Practice.
+async function fixSimClub(list, club) {
+  const nc = imp.normClub(club);
+  if (!nc) return;
+  for (const S of list) {
+    for (const m of rangeMatches(S.rx)) m.shot.club = nc;
+    for (const x of S.rx || []) x.club = nc;
+    const parts = S.name.split(' · '); if (parts.length >= 2) { parts[0] = nc; S.name = parts.join(' · '); }
+    S.club = listClubOf(nc); rescore(S); await store.put('sessions', S);
+  }
+  if (/^\d{2}°$/.test(nc)) settings.rxWedge = nc; else if (/H$/.test(nc)) settings.rxHybrid = nc;
+  await saveKV('settings', settings); await saveKV('range', rangeSessions);
+}
 function simCard(b, notes, s, twin) {
   const cell = (label, val) => `<div class="kpi"><b>${val}</b><span>${esc(label)}</span></div>`;
   const f = (v, d = 0, u = '') => Number.isFinite(v) ? v.toFixed(d) + u : '–';
@@ -559,6 +595,8 @@ function simCard(b, notes, s, twin) {
     <div class="kpis sim-k">${cell('Carry', f(b.carry, 0, ' yd'))}${cell('Ball speed', f(b.ballSpeed, 1, ' mph'))}${cell('Club speed', f(b.clubSpeed, 1, ' mph'))}${cell('Smash', f(b.smash, 2))}
       ${cell('Attack', f(b.attack, 1, '°'))}${cell('Club path', esc(lrTxt(b.path)))}${cell('Face', esc(lrTxt(b.face)))}${cell('Face to path', esc(lrTxt(b.faceToPath)))}
       ${cell('Launch', f(b.launch, 1, '°'))}${cell('Spin', f(b.spin, 0, ' rpm'))}</div>
+    <div class="row simfix"><button class="btn small ghost" id="simClubBtn">Wrong club?</button><button class="btn small ghost" id="simDrop">${rangeMatches(s.rx).length ? 'Remove from Practice' : 'Not in Practice'}</button></div>
+    <div class="row simfix" id="simClubRow" hidden><input id="simClubIn" list="rxClubs" placeholder="e.g. 56, 7i, Driver" value="${esc(b.club)}" style="max-width:160px"><datalist id="rxClubs">${['Driver', '3W', '5W', '4H', '4i', '5i', '6i', '7i', '8i', '9i', 'PW', '50°', '52°', '54°', '56°', '58°', '60°'].map(c => `<option value="${c}">`).join('')}</datalist><button class="btn small primary" id="simClubSave">Save club</button></div>
     ${notes.length ? `<div class="simnotes">${notes.map(n => `<div class="simnote ${n.tone}"><h4>${esc(n.title)}</h4><p>${esc(n.text)}</p>${n.check ? `<p class="small"><b>Check:</b> ${esc(n.check)}</p>` : ''}${n.fault && FAULTS[n.fault] ? `<details><summary>How to fix: ${esc(FAULTS[n.fault].name)}</summary>${fixHTML(n.fault)}</details>` : ''}</div>`).join('')}</div>` : ''}
   </section>`;
 }

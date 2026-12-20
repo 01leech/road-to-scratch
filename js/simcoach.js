@@ -39,7 +39,7 @@ export function simInsights({ shot, faults = [], views = [], club = '', handed =
   if (offShot) {
     out.push({ id: 'misread', tone: 'work', title: 'Full swing, but the ball numbers don\'t fit it',
       text: `${size.by === 'video' ? 'The video shows a full swing (hands above your shoulders at the top)' : 'Taken as a full swing'}, but RangeX recorded ${r1(shot.clubSpeed)} mph of club speed${fin(shot.carry) ? ` and ${Math.round(shot.carry)} yd of carry` : ''}${fin(shot.smash) ? `, smash ${shot.smash}` : ''}. A full swing with this club ${fin(usualSpeed) ? `is usually about ${Math.round(usualSpeed)} mph for you` : `is normally ${ref}+ mph`}. Either the club hit the mat well before the ball (very heavy) or RangeX misread the shot. ${fin(shot.smash) && shot.smash < 1.1 ? 'The low smash points to a heavy strike.' : ''} Take this shot's numbers with caution.`,
-      check: 'Look at the replay at impact: a divot or mat slap before the ball means heavy; a clean strike means the reading was off, and you can delete the shot in Practice.' });
+      check: 'Look at the replay at impact: a divot or mat slap before the ball means heavy; a clean strike means the reading was off: tap "Remove from Practice" above.' });
   }
   // A chip or pitch: an open face and a leftward path are often how it's played, so only full swings get judged on them.
   if (short) {
