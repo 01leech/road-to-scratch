@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-za';
+export const VERSION = '2026.12.20-zb';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -178,7 +178,7 @@ function runLine(x) {
 async function diagText() {
   const { diag } = await import('./pose.js');
   return JSON.stringify({ version: VERSION, ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || !!navigator.standalone,
-    card: { title: job.title, text: job.text }, run: runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null)), ...diag });
+    card: { title: job.title, text: job.text }, run: JSON.parse(JSON.stringify(runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null))?.videos || [], (k, v) => typeof v === 'string' && v.startsWith('data:') ? undefined : k === 'reports' ? undefined : v)), ...diag });
 }
 
 // Everything Claude needs to see what happened, written to the owner's private data repo when they tap
@@ -413,6 +413,11 @@ async function run(files, opts = {}) {
       else if (files.length > 1) $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       else if (readShots) $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return simLast ? 'done:' + simLast : 'read';
+    }
+    const unread = runLog.filter(x => x.rx === 'shot panel not readable').length;
+    if (!session.swings.length && unread) {
+      status(`The RangeX screen was found in ${unread} video${unread > 1 ? 's' : ''}, but this phone couldn't read the shot numbers, so the swing in the replay couldn't be cut out. This is a problem in the app, not your swing: tap "Copy details for Claude" and paste it to Claude.`, 0);
+      setT('Couldn\'t read the RangeX screen'); doneUI(); busy = null; return 'empty';
     }
     if (!session.swings.length) {
       const why = [...new Set(session.rejected.map(r => r.reason))].slice(0, 3);

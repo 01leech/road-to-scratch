@@ -261,15 +261,27 @@ function otsu(vals) {
 export async function readGrid(canvas, region) {
   const w = await engine();
   await w.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '', user_defined_dpi: '300' });
-  region ||= orangeBox(canvas) || undefined;
-  const [rx, ry] = region || [0, 0];
-  const mask = labelMask(canvas, region), LK = mask.lk;
-  const lab = await w.recognize(mask, {}, { blocks: true, text: false }).finally(() => freeCanvas(mask));
-  const found = matchLabels(wordsOf(lab.data).map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
-  readGrid.last = { labels: Object.keys(found).length, words: wordsOf(lab.data).length, region, lk: +LK.toFixed(2) };
-  if (Object.keys(found).length < 5) return null;
-  const grid = fitGrid(found);
-  return grid ? { grid, found } : null;
+  const tries = [];
+  // where to look: the given region; else the orange-on-blue block, then the top and bottom halves of the frame
+  // (each small enough for an iPhone), keeping the best
+  const W = canvas.width, H = canvas.height;
+  const regions = region ? [region] : [orangeBox(canvas), [0, Math.round(H * 0.4), W, Math.round(H * 0.6)], [0, 0, W, Math.round(H * 0.6)]].filter(Boolean);
+  let best = null;
+  for (const reg of regions) {
+    const [rx, ry] = reg;
+    const mask = labelMask(canvas, reg), LK = mask.lk;
+    const lab = await w.recognize(mask, {}, { blocks: true, text: false }).finally(() => freeCanvas(mask));
+    const words = wordsOf(lab.data);
+    const found = matchLabels(words.map(o => ({ ...o, x0: rx + o.x0 / LK, x1: rx + o.x1 / LK, y0: ry + o.y0 / LK, y1: ry + o.y1 / LK })));
+    const n = Object.keys(found).length;
+    tries.push({ region: reg, lk: +LK.toFixed(2), words: words.length, labels: n, sample: words.slice(0, 12).map(x => x.text).join(' ') });
+    if (!best || n > best.n) best = { n, found };
+    if (n >= 8) break;
+  }
+  readGrid.last = { size: [W, H], tries };
+  if (!best || best.n < 5) return null;
+  const grid = fitGrid(best.found);
+  return grid ? { grid, found: best.found } : null;
 }
 export async function readFrame(canvas, region) {
   const w = await engine();
