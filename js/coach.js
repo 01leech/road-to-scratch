@@ -659,19 +659,6 @@ export function practicePlan(prios, stats = {}, sessions = 3) {
 }
 
 
-// Club recommendation from rangefinder distance + Arccos smart distances.
-export function pickClub(distance, clubs, { elevation = 0, wind = 0, temp = 70 } = {}) {
-  // Rules of thumb: 1 yd per 1 yd elevation; headwind costs ~1% per mph, tailwind gives ~0.5%; ~2 yd per 10°F from 70°F.
-  let adj = distance + elevation;
-  adj *= wind > 0 ? 1 + wind * 0.01 : 1 + wind * 0.005;
-  adj += (70 - temp) / 10 * 2;
-  adj = Math.round(adj);
-  const list = (clubs || []).filter(c => c.carry > 0).sort((a, b) => a.carry - b.carry);
-  const pick = list.find(c => c.carry >= adj) || list[list.length - 1];
-  const smaller = list[list.indexOf(pick) - 1];
-  return { playsLike: adj, pick, alt: smaller && adj - smaller.carry <= 4 ? smaller : null };
-}
-
 export const DEFAULT_CLUBS = ['Driver', '3W', '5W', 'Hybrid', '4i', '5i', '6i', '7i', '8i', '9i', 'PW', 'GW', 'SW', 'LW']
   .map(club => ({ club, carry: '', total: '' }));
 

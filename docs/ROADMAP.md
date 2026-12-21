@@ -38,7 +38,6 @@ Value: strokes saved (S) or time saved (T). Effort: S/M/L.
 Phase 1 ideas:
 - **Arccos CSV import** from files the owner exports or requests from Arccos (no scraping). Effort: S.
 - **Face-on + down-the-line pairing** of the same swing (sync by audio/impact). Effort: L.
-- **Round prep**: course notes, club picker with plays-like distances per hole. Effort: M.
 - **AI coach chat** about a session (needs an API-key decision: on-device only today). Effort: M.
 
 Phase 2, coach + player (needs Gate 1 decision, see `docs/PRO-STRATEGY.md` §5):
@@ -56,5 +55,6 @@ Phase 3, team/institution (needs Gate 2 decision):
 - Gate 3: funding; SOC 2 spend; college vs academy focus.
 
 ## Cut / not building
-On-course stat platform, ball-flight measurement, lab 3D biomechanics, force plates, course-strategy system,
+On-course stat platform, ball-flight measurement, lab 3D biomechanics, force plates, course-strategy system
+(the Strategy quiz and the club picker were removed in Dec 2026: Arccos covers club choice on the course),
 team scoring/rankings, generic coach marketplace. We integrate with or defer to these.
