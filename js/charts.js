@@ -9,7 +9,7 @@ const svg = (w, h, body, label) => `<svg class="pchart" viewBox="0 0 ${w} ${h}" 
 const dotColour = (s, latest) => s.session === latest ? C.main : 'color-mix(in srgb, var(--green2) 40%, transparent)';
 
 // Top-down view of where the shots landed: carry up the screen, offline left/right, 1-SD ellipse.
-export function dispersion(shots, { label = 'Where your shots land' } = {}) {
+export function dispersion(shots, { label = 'Where your shots land', unit = 'yd' } = {}) {
   const pts = shots.filter(s => fin(s.carry) && fin(s.side));
   if (pts.length < 2) return '';
   const W = 320, H = 300, P = { l: 34, r: 12, t: 14, b: 26 };
@@ -28,7 +28,7 @@ export function dispersion(shots, { label = 'Where your shots land' } = {}) {
   for (const s of pts) b += `<circle cx="${X(s.side)}" cy="${Y(s.carry)}" r="5" fill="${dotColour(s, latest)}" stroke="var(--card)" stroke-width="1.5"/>`;
   b += `<path d="M${X(mx) - 6},${Y(my)}h12M${X(mx)},${Y(my) - 6}v12" stroke="${C.ink}" stroke-width="2"/>`;
   b += `<text x="${P.l + 2}" y="${H - 8}" class="pc-t">← Left</text><text x="${W - P.r}" y="${H - 8}" text-anchor="end" class="pc-t">Right →</text><text x="${X(0)}" y="${H - 8}" text-anchor="middle" class="pc-t">Target</text>`;
-  b += `<text x="8" y="${P.t + 4}" class="pc-t" transform="rotate(-90 8 ${P.t + 4})" text-anchor="end">Carry (yd)</text>`;
+  b += `<text x="8" y="${P.t + 4}" class="pc-t" transform="rotate(-90 8 ${P.t + 4})" text-anchor="end">Carry (${unit})</text>`;
   return svg(W, H, b, label);
 }
 

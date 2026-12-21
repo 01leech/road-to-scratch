@@ -173,15 +173,15 @@ function judge(rep, T, flip, handed) {
   if (fin(sideSd) && sideLim && s.side.n >= 4) {
     if (sideSd <= sideLim[0]) good.push({ key: 'dispersion', title: 'Tight dispersion', text: `Shots land within ±${Math.round(sideSd)} yd of their average line.` });
     else if (sideSd > sideLim[1]) work.push({ key: 'dispersion', title: 'Wide dispersion', score: 2 + Math.min(2, (sideSd - sideLim[1]) / 10),
-      text: `Shots spread ±${Math.round(sideSd)} yd left and right (target ±${Math.round(sideLim[0])}).${rep.missL + rep.missR ? ` Misses: ${rep.missL} left, ${rep.missR} right.` : ''}`,
+      text: `Shots spread ±${Math.round(sideSd)} yd left and right (target ±${Math.round(sideLim[0])} yd).${rep.missL + rep.missR ? ` Misses: ${rep.missL} left, ${rep.missR} right.` : ''}`,
       feel: 'Three-quarter swing, full finish.', drill: 'Pick a 30-yd-wide "fairway" between two targets: 10 balls, score the ones that finish inside.', check: `±${Math.round(sideLim[0])} yd over 10 shots, or 8 of 10 inside the fairway.` });
   }
   // distance control
   const cSd = s.carry.sd, cLim = T.carrySd || (T.carryCv && fin(carry) ? T.carryCv.map(c => c * carry) : null);
   if (fin(cSd) && cLim && s.carry.n >= 4) {
-    if (cSd <= cLim[0]) good.push({ key: 'distance', title: 'Consistent carry', text: `Carry varies only ±${Math.round(cSd)} yd around ${Math.round(carry)}.` });
+    if (cSd <= cLim[0]) good.push({ key: 'distance', title: 'Consistent carry', text: `Carry varies only ±${Math.round(cSd)} yd around ${Math.round(carry)} yd.` });
     else if (cSd > cLim[1]) work.push({ key: 'distance', title: kind === 'wedge' ? 'Wedge distance control' : 'Carry distance varies', score: kind === 'wedge' || kind === 'iron' ? 3 : 1.5,
-      text: `Carry varies ±${Math.round(cSd)} yd around ${Math.round(carry)} (target ±${Math.round(cLim[0])}).`,
+      text: `Carry varies ±${Math.round(cSd)} yd around ${Math.round(carry)} yd (target ±${Math.round(cLim[0])} yd).`,
       feel: kind === 'wedge' ? 'Same tempo for every length; change the length of the backswing, not its speed.' : 'Same tempo and the same strike: distance follows strike.',
       drill: kind === 'wedge' ? 'Clock drill: 5 balls each with the lead arm at 8, 9 and 10 o\'clock; write down each carry.' : '10 balls at one target, pausing to reset your setup between each.',
       check: `Carry within ±${Math.round(cLim[0])} yd on 7 of 10.` });

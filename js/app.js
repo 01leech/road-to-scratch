@@ -1,5 +1,5 @@
 import { analyze, summarize, diagnose } from './analysis.js';
-import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub } from './coach.js';
+import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, pickClub, PLAIN, KEY_METRIC, plainValue } from './coach.js';
 import * as store from './store.js';
 import { CATEGORIES, holeSVG, buildRound } from './quiz.js';
 import * as imp from './imports.js';
@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.20-zf';
+export const VERSION = '2026.12.21-a';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -77,13 +77,17 @@ const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
 function route() {
   if (gdrive.readReturn(location.hash)) return driveReturn().then(route);
   const h = location.hash.slice(1) || 'analyze';
-  const tab = h.startsWith('session-') ? 'progress' : h === 'data' ? 'course' : h;
-  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  // the Course tab was folded into Data & settings (and My game): old links land there
+  const REDIRECT = { course: 'data' };
+  if (REDIRECT[h]) { location.replace('#' + REDIRECT[h]); return; }
+  const tab = h.startsWith('session-') ? 'progress' : ['quiz', 'faults', 'bay'].includes(h) ? 'plan' : h;
+  document.querySelectorAll('.tabs a, .gear').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
   if (h.startsWith('session-')) renderSession(h.slice(8));
   else if (h === 'progress') renderProgress();
   else if (h === 'plan') renderPlan();
   else if (h === 'practice') renderPractice();
-  else if (h === 'course') renderCourse();
+  else if (h === 'faults') renderFaults();
+  else if (h === 'bay') renderBay();
   else if (h === 'quiz') renderQuiz();
   else if (h === 'data') renderData();
   else renderAnalyze();
@@ -94,52 +98,47 @@ function route() {
 // ---------------- Analyze ----------------
 const GOLFER_SVG = `<svg class="art" viewBox="0 0 200 220" aria-hidden="true"><g fill="none" stroke="#F5C518" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><circle cx="88" cy="38" r="15" fill="#F5C518" stroke="none"/><path d="M92 56 L104 112 L92 160 L80 206 M104 112 L124 158 L132 206 M96 70 L70 64 L52 30 M96 70 L74 70 L52 30"/><path d="M52 30 L150 4" stroke="#fff" stroke-width="4"/></g><path d="M40 110 C60 40 120 20 150 4" fill="none" stroke="#38BDF8" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/><path d="M150 4 C130 60 90 120 120 190" fill="none" stroke="#F43F5E" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/></svg>`;
 
-function renderAnalyze() {
-  const last = sessions[0];
-  view.innerHTML = `
-  <section class="card hero">
-    ${GOLFER_SVG}
-    <h1>Film it. Measure it. Fix it.</h1>
-    <p>Record or upload swing videos. Swing Lab tracks your body frame by frame, measures tempo, posture, hand path and pivot, then tells you what to work on and exactly how.</p>
-    <div class="row">
-      <label class="btn primary">Record a swing<input id="cam" type="file" accept="video/*" capture="environment"></label>
-      <label class="btn ghost">Choose videos<input id="pick" type="file" accept="video/*" multiple></label>
-    </div>
-    ${driveReady() ? '' : '<p class="small"><a href="#data" id="drvSetupLink">Analyse videos straight from a Google Drive folder</a></p>'}
-  </section>
-  ${driveReady() ? `<section class="card" id="drvCard"><h3>Google Drive · <span>${esc(driveCfg.folderName)}</span></h3><div id="drvList"></div></section>` : ''}
-  <section class="card" id="rxCard" hidden></section>
-  <section class="card" id="job" hidden>
-    <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
-    <ul class="runlog small" id="jobLog" hidden></ul><button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button> <button class="btn small ghost" id="diagSend" hidden>Send diagnostics to Claude</button>
-  </section>
-  <section class="card">
-    <h3>Settings for this video</h3>
-    <div class="opts">
-      <label class="f">Camera angle<select id="o-view"><option value="auto">Detect automatically</option><option value="dtl">Down the line (behind)</option><option value="fo">Face on (in front)</option></select></label>
-      <label class="f">Club<select id="o-club">${CLUB_LIST.map(c => `<option value="${c}">${c}</option>`).join('')}</select></label>
-      <label class="f">Accuracy<select id="o-q"><option value="full">Standard (faster)</option><option value="heavy">High (slower, best for slow-motion)</option></select></label>
-      <label class="f">You swing<select id="o-hand"><option value="right">Right-handed</option><option value="left">Left-handed</option></select></label>
-    </div>
-    <p></p><label class="check"><input type="checkbox" id="o-save"> Keep the video on this device for playback</label>
-  </section>
-  <section class="grid">
-    <div class="card"><h3>How to film</h3><ul class="tips">
+const HOW_TO_FILM = `<ul class="tips">
       <li><b>Down the line:</b> phone behind you, on the line from your hands to the target, at hand height. Best for posture, early extension and swing path.</li>
       <li><b>Face on:</b> phone square to your chest, at belt height. Best for sway, weight shift, lead arm and spine tilt.</li>
       <li>Use a tripod. Whole body and club in frame the entire swing; don't move the camera.</li>
       <li>Slow motion (120 or 240 fps) gives far better timing numbers than 30 fps.</li>
-      <li>One video can hold many swings: they are found automatically. Walk out of frame between balls if you like.</li>
-    </ul></div>
-    <div class="card"><h3>Latest session</h3>${last ? `<p><b>${esc(last.name)}</b><br><span class="muted">${fmtDate(last.date)} · ${last.swingCount} swings · ${last.view === 'fo' ? 'face on' : 'down the line'}</span></p>
-      ${last.faults[0] ? `<p>Top priority: <b>${esc(FAULTS[last.faults[0].id]?.name || last.faults[0].id)}</b></p>` : '<p>No major faults found.</p>'}
-      <a class="btn small" href="#session-${esc(last.id)}">Open report</a>` : '<p class="muted">Your analysed sessions will appear here.</p>'}</div>
-  </section>`;
-  $('#o-view').value = settings.view; $('#o-club').value = settings.club; $('#o-q').value = settings.quality; $('#o-hand').value = settings.handed; $('#o-save').checked = settings.saveVideo;
-  const warmHeavy = () => { if ($('#o-q').value === 'heavy' && 'caches' in window) caches.open('swing-lab-models').then(c => c.match('models/pose_landmarker_heavy.task').then(hit => hit || c.add('models/pose_landmarker_heavy.task'))).catch(() => {}); };
-  $('#o-q').addEventListener('change', warmHeavy); warmHeavy();
-  const sync = () => { Object.assign(settings, { view: $('#o-view').value, club: $('#o-club').value, quality: $('#o-q').value, handed: $('#o-hand').value, saveVideo: $('#o-save').checked }); saveKV('settings', settings); };
-  view.querySelectorAll('select,#o-save').forEach(el => el.addEventListener('change', sync));
+      <li>At RangeX: film the bay screen after the shot, with the numbers and both replays in frame. The club and the numbers are read off the screen.</li>
+    </ul>`;
+const warmHeavy = () => { if (settings.quality === 'heavy' && 'caches' in window) caches.open('swing-lab-models').then(c => c.match('models/pose_landmarker_heavy.task').then(hit => hit || c.add('models/pose_landmarker_heavy.task'))).catch(() => {}); };
+function renderAnalyze() {
+  const isNew = !sessions.length;
+  const pickers = `<label class="btn ${isNew ? 'primary' : ''}">Record a swing<input id="cam" type="file" accept="video/*" capture="environment"></label>
+      <label class="btn ${isNew ? 'ghost' : ''}">Choose videos<input id="pick" type="file" accept="video/*" multiple></label>`;
+  const opts = `<div class="opts">
+      <label class="f">Camera angle<select id="o-view"><option value="auto">Detect automatically</option><option value="dtl">Down the line (behind)</option><option value="fo">Face on (in front)</option></select></label>
+      <label class="f">Club<select id="o-club">${CLUB_LIST.map(c => `<option value="${c}">${c}</option>`).join('')}</select></label></div>`;
+  view.innerHTML = `
+  ${isNew ? `<section class="card hero">
+    ${GOLFER_SVG}
+    <h1>Film it. Measure it. Fix it.</h1>
+    <p>Record or upload swing videos. Swing Lab tracks your body frame by frame, measures tempo, posture, hand path and pivot, then tells you what to work on and exactly how.</p>
+    <div class="row">${pickers}</div>
+    ${driveReady() ? '' : '<p class="small"><a href="#data" id="drvSetupLink">Analyse videos straight from a Google Drive folder</a></p>'}
+  </section>` : '<h1 class="pagetitle">Analyze</h1>'}
+  <section class="card" id="job" hidden>
+    <h3 id="jobT">Working…</h3><div class="progress"><i id="jobP"></i></div><p class="muted small" id="jobS"></p>
+    <div id="jobSum"></div>
+    <details id="jobDet" hidden><summary>Video by video</summary><ul class="runlog small" id="jobLog"></ul></details>
+    <a class="btn primary" id="jobOpen" hidden>Open report</a> <button class="btn small" id="cancel">Cancel</button> <button class="btn small ghost" id="diagCopy" hidden>Copy details for Claude</button> <button class="btn small ghost" id="diagSend" hidden>Send diagnostics to Claude</button>
+  </section>
+  <section class="card" id="rxCard" hidden></section>
+  ${driveReady() ? `<section class="card" id="drvCard"><h3>Google Drive · <span>${esc(driveCfg.folderName)}</span></h3><div id="drvList"></div></section>` : ''}
+  ${isNew ? `<section class="card"><h3>Settings for this video</h3>${opts}</section>
+  <section class="card"><h3>How to film</h3>${HOW_TO_FILM}</section>`
+  : `<section class="card"><h3>Your own videos</h3><div class="row">${pickers}</div>
+    <details><summary>Camera angle and club for these</summary>${opts}<p class="muted small">Handedness, tracking accuracy and keeping videos are in Data &amp; settings (the gear at the top).</p></details>
+    ${driveReady() ? '' : '<p class="small"><a href="#data" id="drvSetupLink">Analyse videos straight from a Google Drive folder</a></p>'}</section>
+  <details class="card fold"><summary><div><h3>How to film</h3><span class="muted">Camera spots, frame rate, the RangeX screen</span></div></summary>${HOW_TO_FILM}</details>`}`;
+  $('#o-view').value = settings.view; $('#o-club').value = settings.club;
+  warmHeavy();
+  const sync = () => { Object.assign(settings, { view: $('#o-view').value, club: $('#o-club').value }); saveKV('settings', settings); };
+  ['#o-view', '#o-club'].forEach(k => $(k).addEventListener('change', sync));
   const go = e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) run(files); };
   $('#cam').addEventListener('change', go); $('#pick').addEventListener('change', go);
   $('#cancel').addEventListener('click', cancelRun);
@@ -161,9 +160,46 @@ function paintJob() {
   const bar = $('#jobP'); bar.style.width = (job.p * 100).toFixed(1) + '%';
   card.querySelector('.progress').classList.toggle('wait', job.wait);
   $('#cancel').hidden = !busy;
-  const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag && !(runLog.length && !busy);
+  const jo = $('#jobOpen'); if (jo) { jo.hidden = !!busy || !job.link; if (job.link) jo.href = job.link; }
+  card.querySelector('.progress').classList.toggle('done', !busy && job.p >= 1);
+  const sum = !busy && (runLog.length > 1 || runLog.some(x => x.rx)) ? batchSummary() : null;
+  const sm = $('#jobSum'); if (sm) sm.innerHTML = sum ? sum.html : '';
+  if (sum) { $('#jobT').textContent = sum.title; $('#jobS').textContent = sum.text; if (jo) jo.hidden = true; }
+  // the Claude buttons only when something went wrong (or the run stalled / failed)
+  const failed = runLog.some(x => videoState(x) === 'bad');
+  const d = $('#diagCopy'); if (d) d.hidden = !job.showDiag && !(failed && !busy);
   const ds = $('#diagSend'); if (ds) ds.hidden = !syncCfg?.token || (d ? d.hidden : true);
-  const l = $('#jobLog'); if (l) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); l.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}${(x.reports || []).filter(r => sessions.some(q => q.id === r)).map((r, i, a) => ` <a href="#session-${esc(r)}">${a.length > 1 ? (sessions.find(q => q.id === r).view === 'fo' ? 'face-on' : 'down the line') : 'open report'}</a>`).join(' ·')}</li>`).join(''); }
+  const l = $('#jobLog'), det = $('#jobDet'); if (l && det) { const show = runLog.length > 1 || runLog.some(x => x.kind || x.rx); det.hidden = !show || !!busy; if (show) l.innerHTML = runLog.map(x => `<li>${esc(runLine(x))}</li>`).join(''); }
+}
+// How a video went: ok (numbers and swing), warn (something to check), bad (nothing came out of it).
+function videoState(x) {
+  if (x.error || x.kind === 'screen' || x.rx === 'shot panel not readable') return 'bad';
+  if (x.rx) { const sw = x.swings ? Object.values(x.swings).filter(Boolean).length : 0; return !sw && !/saved|already|waiting/.test(x.shot || '') ? 'bad' : sw < 2 || x.clubFrom !== 'screen' || !/saved|already/.test(x.shot || '') ? 'warn' : 'ok'; }
+  return x.swings ? 'ok' : 'bad';
+}
+// After a batch: one answer for the whole session at the bay. The fix seen most across the swings (by severity), shots by
+// club in your units, then each video as one row.
+function batchSummary() {
+  const rows = runLog.map(x => ({ x, st: videoState(x), rep: (x.reports || []).map(id => sessions.find(q => q.id === id)).filter(Boolean) }));
+  const S = rows.flatMap(r => r.rep);
+  const score = {}, seen = {};
+  for (const s of S) for (const f of s.faults || []) { score[f.id] = (score[f.id] || 0) + f.severity; (seen[f.id] ||= new Set()).add(s.clips[0]?.name || s.id); }
+  const topId = Object.entries(score).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const shots = rows.map(r => r.rep.find(q => q.rx?.length)?.rx || []).flat();
+  const byClub = {};
+  for (const x of shots) (byClub[x.club] ||= []).push(x);
+  const avg = (l, k) => { const v = l.map(x => x[k]).filter(Number.isFinite); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN; };
+  const sim = runLog.some(x => x.rx), nVid = runLog.length, f = topId && FAULTS[topId];
+  const fixCard = f ? `<div class="bsfix"><p class="eyebrow">Fix #1 today · seen in ${seen[topId].size} of ${nVid} video${nVid === 1 ? '' : 's'}</p><h3>${esc(PLAIN[topId] || f.name)}</h3>
+    <div class="dline"><b>Feel</b><p>${esc(f.feels[0])}</p></div><div class="dline"><b>Drill</b><p>${esc(f.drills[0].name)}: ${esc(f.drills[0].reps)}</p></div>
+    <div class="dline"><b>You've fixed it when</b><p>${esc(plainTL(f.verify))}</p></div></div>` : S.length ? '<p>No major fault showed up across these swings.</p>' : '';
+  const clubRows = Object.entries(byClub).map(([c, l]) => `<tr><td><b>${esc(c)}</b></td><td class="num">${l.length}</td><td class="num">${Number.isFinite(avg(l, 'carry')) ? dist(avg(l, 'carry')) + ' ' + U() : '–'}</td><td class="num">${Number.isFinite(avg(l, 'clubSpeed')) ? avg(l, 'clubSpeed').toFixed(1) : '–'}</td></tr>`).join('');
+  const icon = { ok: '✓', warn: '!', bad: '✕' };
+  const vids = rows.map(({ x, st, rep }) => `<div class="vres"><span class="st ${st}" aria-label="${st === 'ok' ? 'done' : st === 'warn' ? 'check' : 'failed'}">${icon[st]}</span><div class="tx"><b>${esc(x.video)}</b><span class="muted small">${esc(x.rx ? `${x.club || ''}${x.clubFrom && x.clubFrom !== 'screen' ? ' (check the club)' : ''} · ${x.shot || 'no shot numbers'}` : x.kind === 'screen' || x.rx === 'shot panel not readable' ? 'RangeX numbers couldn\'t be read' : x.error ? 'stopped' : `${x.swings || 0} swing${x.swings === 1 ? '' : 's'}`)}</span></div>
+    <div class="go">${rep.map(q => `<a class="btn small" href="#session-${esc(q.id)}">${rep.length > 1 ? (q.view === 'fo' ? 'Face on' : 'Behind') : 'Report'}</a>`).join('')}</div></div>`).join('');
+  const done = rows.filter(r => r.st !== 'bad').length, nSaved = runLog.filter(x => /^saved to Practice/.test(x.shot || '')).length;
+  return { title: sim ? 'Today at the bay' : `Done: ${nVid} videos`, text: `${done} of ${nVid} video${nVid === 1 ? '' : 's'} analysed${nSaved ? `, ${nSaved} new shot${nSaved === 1 ? '' : 's'} saved to Practice` : ''}.`,
+    html: `${fixCard}${clubRows ? `<table class="bstab"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Club mph</th></tr></thead><tbody>${clubRows}</tbody></table>` : ''}<div class="vlist2">${vids}</div>` };
 }
 // One line per video for the finished card.
 function runLine(x) {
@@ -245,7 +281,7 @@ async function run(files, opts = {}) {
   if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); toast('An analysis is still running. Cancel it to start a new one.'); return 'busy'; }
   const me = busy = new AbortController();
   const live = () => busy === me; // false once cancelled
-  Object.assign(job, { title: opts.title || (files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing'), text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false });
+  Object.assign(job, { title: opts.title || (files.length > 1 ? `Video 1 of ${files.length}` : 'Analysing your swing'), text: 'Opening the video…', p: 0, wait: true, last: Date.now(), showDiag: false, link: '' });
   paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const setT = t => { if (!live()) return; job.title = t; paintJob(); };
   const doneUI = (diag = true) => { clearInterval(job.watch); job.showDiag = diag; setTimeout(paintJob, 0); const c = $('#cancel'); if (c) c.hidden = true; const d = $('#diagCopy'); if (d) d.hidden = !diag; };
@@ -442,6 +478,8 @@ async function run(files, opts = {}) {
     rescore(session);
     await store.put('sessions', session);
     sessions.unshift(session);
+    const nSw = session.swings.length;
+    setT(`Done: ${nSw} swing${nSw === 1 ? '' : 's'} analysed`); status('Your report is ready.', 1); job.link = '#session-' + id;
     busy = null; doneUI(false);
     if (opts.stay) return 'done:' + id;
     if (readShots) { toast('Shot numbers are waiting for you to check on the Analyze tab.'); drawRx(); }
@@ -476,6 +514,37 @@ const rating = (k, v) => {
   return v >= g[0] && v <= g[1] ? 'ok' : (v >= g[0] - span * 0.5 && v <= g[1] + span * 0.5) ? 'warn' : 'bad';
 };
 const status = (k, v) => ({ ok: '<span class="tag ok">Good</span>', warn: '<span class="tag warn">Close</span>', bad: '<span class="tag bad">Work on</span>' })[rating(k, v)] || '';
+
+// Words people use: torso lengths become an estimated distance (a torso is about 50 cm); yards follow the units setting.
+const plainTL = t => String(t || '').replace(/(-?\d*\.?\d+) torso[- ]lengths?/g, (m, n) => `about ${Math.round(Math.abs(+n) * 50)} cm`);
+const metres = () => settings.units ? settings.units === 'm' : settings.rxMetres !== false;
+const U = () => metres() ? 'm' : 'yd';
+const dist = yd => Number.isFinite(yd) ? Math.round(metres() ? yd * 0.9144 : yd) : NaN;
+const unitsText = t => metres() ? String(t || '').replace(/(±?)(\d+(?:\.\d+)?)([ -])(yd|yards?)\b/g, (m, pm, n, sep) => `${pm}${Math.round(+n * 0.9144)}${sep}m`) : String(t || '');
+
+// The top of a report: the fault in plain words, one gauge, one feel, one drill and how you'll know it worked.
+const ONE_SIDED = new Set(['spine_loss_top', 'spine_loss_impact', 'pelvis_to_ball', 'trail_knee_straighten', 'hip_sway_top', 'head_sway_top', 'head_to_ball_impact']);
+function doThisCard(top, S, simNotes, s) {
+  const f = FAULTS[top.id]; if (!f) return '';
+  const k = KEY_METRIC[top.id], info = METRIC_INFO[k], v = S?.[k]?.mean;
+  let gauge = '';
+  if (info?.good && Number.isFinite(v)) {
+    const [a, b] = info.good, tgt = a <= 0 && b > 0 && ONE_SIDED.has(k) ? `under ${plainValue(k, b)}` : `${plainValue(k, a)} to ${plainValue(k, b)}`, lo = Math.min(a, v), hi = Math.max(b, v), pad = (hi - lo) * 0.12 || 1, L = lo - pad, R = hi + pad, X = x => ((x - L) / (R - L) * 100).toFixed(1);
+    gauge = `<div class="gauge" role="img" aria-label="${esc(info.label)}: you ${esc(plainValue(k, v))}, target ${esc(tgt)}">
+      <span class="gt" style="left:${X(a)}%;width:${(X(b) - X(a)).toFixed(1)}%"></span><span class="gm" style="left:${X(v)}%"></span></div>
+      <div class="glab"><span><b>You:</b> ${esc(plainValue(k, v))}</span><span><b>Target:</b> ${esc(tgt)}</span></div>
+      <p class="small gname">${esc(info.label)}${info.unit === ' TL' ? ' (estimate)' : ''}</p>`;
+  }
+  const d = f.drills[0], sn = simNotes.find(n => n.fault === top.id && n.check);
+  return `<section class="card dothis"><p class="eyebrow">Fix #1 · ${top.severity > 0.5 ? 'big effect' : 'worth fixing'}</p>
+    <h2>${esc(PLAIN[top.id] || f.name)}</h2><p class="sub">${esc(f.name)}</p>
+    ${gauge}
+    <div class="do"><b>Feel</b><p>${esc(f.feels[0])}</p></div>
+    <div class="do"><b>Drill: ${esc(d.name)}</b><p>${esc(d.reps)}</p><details><summary>How to do it</summary><p>${esc(d.how)}</p>${anim.hasDrillAnim(d.name) ? `<div class="anim drill-anim" data-anim="drill:${esc(d.name)}"></div>` : ''}</details></div>
+    <div class="do"><b>${sn ? 'Check on RangeX' : 'You\'ve fixed it when'}</b><p>${esc(plainTL(sn ? sn.check : f.verify))}</p></div>
+    ${top.why.length ? `<p class="small why"><b>Why this is #1:</b> ${esc(plainTL(top.why.join('. ')))}.</p>` : ''}
+    <details class="more"><summary>Why it happens and more drills</summary><p class="small"><b>Measured:</b> ${esc(plainTL(top.evidence))}</p>${fixHTML(top.id)}</details></section>`;
+}
 
 function fixHTML(id, extra = '') {
   const f = FAULTS[id]; if (!f) return '';
@@ -527,26 +596,26 @@ async function renderSession(id) {
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
   const kpis = `<div class="kpis">
     ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
-    ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing${S.downswing_s.n > 1 ? ` ±${S.downswing_s.std.toFixed(2)}` : ''}</span></div>` : ''}
+    ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing${S.downswing_s.n > 1 && S.downswing_s.std >= 0.005 ? ` ±${S.downswing_s.std.toFixed(2)}` : ''}</span></div>` : ''}
     ${S.spine_loss_impact ? `<div class="kpi"><b>${S.spine_loss_impact.mean.toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
-    ${S.hip_slide_impact ? `<div class="kpi"><b>${S.hip_slide_impact.mean.toFixed(2)}</b><span>Hip shift to lead side (TL)</span></div>` : ''}
-    <div class="kpi"><b>${s.faults.length}</b><span>Things to work on</span></div>
+    ${S.hip_slide_impact ? `<div class="kpi"><b>${esc(plainValue('hip_slide_impact', S.hip_slide_impact.mean))}</b><span>Hip shift to lead side (estimate)</span></div>` : ''}
   </div>`;
   const counts = { ok: 0, warn: 0, bad: 0 };
   keyList.forEach(k => { const r = rating(k, S[k].mean); if (r) counts[r]++; });
   const countText = [counts.bad && `${counts.bad} to work on`, counts.warn && `${counts.warn} close`, counts.ok && `${counts.ok} good`].filter(Boolean).join(' · ') || `${keyList.length} measures`;
   view.innerHTML = `
   <header class="sess-head">
-    <p><a href="#progress">← All sessions</a></p>
+    <div class="row" style="justify-content:space-between"><a class="back" href="#progress">← All sessions</a>
+      <details class="menu"><summary aria-label="More actions">⋯</summary><div class="menu-list">
+        <button class="btn small" id="rename">Rename</button><button class="btn small" id="csv">Download numbers (CSV)</button>
+        <button class="btn small" id="shotCopy">Something wrong? Copy details for Claude</button>${syncCfg?.token ? '<button class="btn small" id="shotSend">Send diagnostics to Claude</button>' : ''}
+        <button class="btn small danger" id="del">Delete session</button></div></details></div>
     <h1 id="sname">${esc(s.name)}</h1>
-    <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'} · ${s.clips.length} video${s.clips.length > 1 ? 's' : ''}</span>
-     <button class="btn small" id="rename">Rename</button></p>
+    <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'}${s.clips.length > 1 ? ` · ${s.clips.length} videos` : ''}</span></p>
   </header>
-  ${top ? `<section class="card prio"><span class="tag">Priority #1</span><h2>${esc(FAULTS[top.id]?.name || top.id)}</h2>
-    <div class="sev" role="img" aria-label="Severity ${Math.round(top.severity * 100)}%" title="Severity"><i style="width:${Math.round(top.severity * 100)}%"></i></div>
-    <p><b>Measured:</b> ${esc(top.evidence)}</p>${top.why.length ? `<p><b>Course link:</b> ${esc(top.why.join('; '))}.</p>` : ''}
-    <details><summary>Exactly how to fix it</summary>${fixHTML(top.id)}</details></section>`
-    : '<section class="card prio"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
+  ${ball ? simStory(ball, top, s) : ''}
+  ${top ? doThisCard(top, S, simNotes, s)
+    : '<section class="card dothis"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
 
   ${ball ? simCard(ball, simNotes, s, twin) : ''}
 
@@ -573,7 +642,7 @@ async function renderSession(id) {
   <details class="card fold" id="chartFold"><summary><div><h3>Swing by swing</h3><span class="muted">Each swing, one measure at a time</span></div></summary>
     <div class="row" id="chartPick"></div><svg class="chart" id="swChart"></svg></details>
 
-  ${prios.length > 1 ? `<section class="card"><h3>Also work on</h3>${prios.slice(1).map(p => `<details><summary>${esc(FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
+  ${prios.length > 1 ? `<section class="card"><h3>Also work on (after #1)</h3>${prios.slice(1).map(p => `<details><summary>${esc(PLAIN[p.id] || FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(plainTL(p.evidence))}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
   ${lowN || pracN || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
     ${pracN ? `<li>${pracN} of ${s.swingCount} swings look like practice swings and are left out of the averages and diagnosis. (<span>${esc(pracWhy)}</span>) Change it under "Watch your swing" if that's wrong.</li>` : ''}
@@ -581,7 +650,7 @@ async function renderSession(id) {
     ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
   </ul></section>` : ''}
   <section class="card"><h3>What a single camera can't see</h3>${s.sim ? '<p class="muted">This swing was measured from the simulator\'s replay filmed off its screen, so the body numbers are a little rougher than from your own tripod video. The club and ball numbers come straight from RangeX.</p>' : ''}<p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
-    <div class="row"><button class="btn small" id="csv">Download numbers (CSV)</button><button class="btn small danger" id="del">Delete session</button></div></section>`;
+    </section>`;
 
   // key-position strip
   if (best.length) {
@@ -633,10 +702,10 @@ async function renderSession(id) {
   }
   const shotLine = i => {
     const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
-    $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span><span class="muted small">${esc(how)}</span>
-      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button> <button class="btn small ghost" id="shotCopy">Copy shot details for Claude</button>${syncCfg?.token ? ' <button class="btn small ghost" id="shotSend">Send diagnostics to Claude</button>' : ''}`;
-    $('#shotSend')?.addEventListener('click', e => sendDiag(e.currentTarget));
-    $('#shotCopy').addEventListener('click', async () => {
+    $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span>${pr || w.practice !== undefined ? `<span class="muted small">${esc(how)}</span>` : ''}
+      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button>`;
+    const cp = $('#shotCopy').cloneNode(true); $('#shotCopy').replaceWith(cp);
+    cp.addEventListener('click', async () => {
       const lastRun = runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null))?.videos;
       const t = JSON.stringify({ app: VERSION, report: { name: s.name, club: s.club, sim: !!s.sim, view: s.view, clips: s.clips.map(c => c.name), rx: (s.rx || []).map(x => x.club) }, fps: s.clips.map(c => c.fps), swings: s.swings.map((x, k) => ({ n: k + 1, clip: x.clip, practice: shot.isPractice(x), set: x.practice, ...(x.shot || {}) })), lastRun });
       try { await navigator.clipboard.writeText(t); toast('Copied. Paste it into your chat with Claude.'); } catch { prompt('Copy this:', t); }
@@ -647,6 +716,7 @@ async function renderSession(id) {
       toast(w.practice ? 'Marked as a practice swing; averages updated' : 'Counted as a shot; averages updated');
     });
   };
+  $('#shotSend')?.addEventListener('click', e => sendDiag(e.currentTarget));
   shotLine(0);
   $('#swsel').addEventListener('change', e => { mountPlayer(s, +e.target.value); shotLine(+e.target.value); });
   mountPlayer(s, 0);
@@ -682,18 +752,31 @@ async function fixSimClub(list, club) {
   if (/^\d{2}°$/.test(nc)) settings.rxWedge = nc; else if (/H$/.test(nc)) settings.rxHybrid = nc;
   await saveKV('settings', settings); await saveKV('range', rangeSessions);
 }
+// One sentence that joins what the ball did (RangeX) and what the body did (the video), with the three numbers that show it.
+function simStory(b, top, s) {
+  const flip = s.handed === 'left' ? -1 : 1, p = b.path * flip, ftp = b.faceToPath * flip, fin = Number.isFinite;
+  const path = !fin(p) ? '' : Math.abs(p) < 1.5 ? 'the path was about square' : p > 0 ? `the path was ${Math.abs(p).toFixed(1)}° in-to-out` : `the path was ${Math.abs(p).toFixed(1)}° out-to-in`;
+  const face = !fin(ftp) ? '' : Math.abs(ftp) < 1.5 ? 'the face square to it, so it flew fairly straight' : ftp > 0 ? `the face ${Math.abs(ftp).toFixed(1)}° open to it, so it curved ${s.handed === 'left' ? 'left' : 'right'}` : `the face ${Math.abs(ftp).toFixed(1)}° closed to it, so it curved ${s.handed === 'left' ? 'right' : 'left'}`;
+  const ball = [path, face].filter(Boolean).join(', with ');
+  const body = top ? `${PLAIN[top.id] || FAULTS[top.id]?.name}${top.severity > 0.5 ? '' : ' (a little)'}` : 'no major fault on this angle';
+  const big = (label, val) => `<div><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
+  return `<section class="card story"><p class="eyebrow">RangeX · ${esc(b.club)}${b.n > 1 ? ` · ${b.n} shots` : ''}</p>
+    <p class="st"><b class="ball">Ball:</b> ${esc(ball ? ball[0].toUpperCase() + ball.slice(1) : 'no path or face reading')}.</p>
+    <p class="st"><b class="body">Body:</b> ${esc(body)}.${top ? ' <span>Fix the body first (below): the ball numbers are how you\'ll know it worked.</span>' : ''}</p>
+    <div class="big3">${big('Carry', fin(b.carry) ? dist(b.carry) + ' ' + U() : '–')}${big('Club path', lrTxt(b.path))}${big('Face to path', lrTxt(b.faceToPath))}</div></section>`;
+}
 function simCard(b, notes, s, twin) {
   const cell = (label, val) => `<div class="kpi"><b>${val}</b><span>${esc(label)}</span></div>`;
   const f = (v, d = 0, u = '') => Number.isFinite(v) ? v.toFixed(d) + u : '–';
-  return `<section class="card sim"><h3>Ball and body together</h3>
+  return `<details class="card sim fold"><summary><div><h3>All ball numbers and notes</h3><span class="muted">${esc(b.club)} · ${notes.filter(n => n.tone === 'work').length} note${notes.filter(n => n.tone === 'work').length === 1 ? '' : 's'} · wrong club or misread?</span></div></summary>
     <p class="muted small">RangeX numbers for ${b.n > 1 ? `these ${b.n} shots (average)` : 'this shot'} · ${esc(b.club)}${twin ? ` · <a href="#session-${esc(twin.id)}">${twin.view === 'fo' ? 'face-on' : 'down-the-line'} analysis of the same swing</a>` : ''}</p>
-    <div class="kpis sim-k">${cell('Carry', f(b.carry, 0, ' yd'))}${cell('Ball speed', f(b.ballSpeed, 1, ' mph'))}${cell('Club speed', f(b.clubSpeed, 1, ' mph'))}${cell('Smash', f(b.smash, 2))}
+    <div class="kpis sim-k">${cell('Carry', Number.isFinite(b.carry) ? dist(b.carry) + ' ' + U() : '–')}${cell('Ball speed', f(b.ballSpeed, 1, ' mph'))}${cell('Club speed', f(b.clubSpeed, 1, ' mph'))}${cell('Smash', f(b.smash, 2))}
       ${cell('Attack', f(b.attack, 1, '°'))}${cell('Club path', esc(lrTxt(b.path)))}${cell('Face', esc(lrTxt(b.face)))}${cell('Face to path', esc(lrTxt(b.faceToPath)))}
       ${cell('Launch', f(b.launch, 1, '°'))}${cell('Spin', f(b.spin, 0, ' rpm'))}</div>
     <div class="row simfix"><button class="btn small ghost" id="simClubBtn">Wrong club?</button><button class="btn small ghost" id="simDrop">${rangeMatches(s.rx).length ? 'Remove from Practice' : 'Not in Practice'}</button></div>
     <div class="row simfix" id="simClubRow" hidden><input id="simClubIn" list="rxClubs" placeholder="e.g. 56, 7i, Driver" value="${esc(b.club)}" style="max-width:160px"><datalist id="rxClubs">${['Driver', '3W', '5W', '4H', '4i', '5i', '6i', '7i', '8i', '9i', 'PW', '50°', '52°', '54°', '56°', '58°', '60°'].map(c => `<option value="${c}">`).join('')}</datalist><button class="btn small primary" id="simClubSave">Save club</button></div>
-    ${notes.length ? `<div class="simnotes">${notes.map(n => `<div class="simnote ${n.tone}"><h4>${esc(n.title)}</h4><p>${esc(n.text)}</p>${n.check ? `<p class="small"><b>Check:</b> ${esc(n.check)}</p>` : ''}${n.fault && FAULTS[n.fault] ? `<details><summary>How to fix: ${esc(FAULTS[n.fault].name)}</summary>${fixHTML(n.fault)}</details>` : ''}</div>`).join('')}</div>` : ''}
-  </section>`;
+    ${notes.length ? `<div class="simnotes">${notes.map(n => `<div class="simnote ${n.tone}"><h4>${esc(unitsText(n.title))}</h4><p>${esc(unitsText(n.text))}</p>${n.check ? `<p class="small"><b>Check:</b> ${esc(n.check)}</p>` : ''}${n.fault && FAULTS[n.fault] ? `<details><summary>How to fix: ${esc(FAULTS[n.fault].name)}</summary>${fixHTML(n.fault)}</details>` : ''}</div>`).join('')}</div>` : ''}
+  </details>`;
 }
 
 // Video player with skeleton + hand-path overlay
@@ -757,7 +840,7 @@ function lineChart(svg, pts, info = {}, kind = 'line') {
   } else {
     const d = pts.map((p, i) => Number.isFinite(p.y) ? `${X(i)},${Y(p.y)}` : null).filter(Boolean).join(' ');
     out += `<polyline points="${d}" fill="none" stroke="var(--green2)" stroke-width="2.5"/>`;
-    pts.forEach((p, i) => { if (Number.isFinite(p.y)) out += `<circle cx="${X(i)}" cy="${Y(p.y)}" r="4" fill="var(--green2)"/>`; });
+    pts.forEach((p, i) => { if (Number.isFinite(p.y)) out += p.hollow ? `<circle cx="${X(i)}" cy="${Y(p.y)}" r="5" fill="var(--card)" stroke="var(--green2)" stroke-width="2.5"/>` : `<circle cx="${X(i)}" cy="${Y(p.y)}" r="5" fill="var(--green2)"/>`; });
     const step = Math.ceil(pts.length / Math.max(1, Math.floor((W - P.l) / 70)));
     pts.forEach((p, i) => { if (i % step === 0 || i === pts.length - 1) out += `<text x="${X(i)}" y="${H - 6}" text-anchor="${pts.length > 1 && i === pts.length - 1 ? 'end' : pts.length > 1 && i === 0 ? 'start' : 'middle'}">${esc(p.x)}</text>`; });
   }
@@ -768,12 +851,27 @@ function lineChart(svg, pts, info = {}, kind = 'line') {
 // ---------------- Progress ----------------
 function renderProgress() {
   if (!sessions.length) { view.innerHTML = `<div class="card empty"><h2>No sessions yet</h2><p class="muted">Analyse a swing video and your history and trends will build up here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>`; return; }
-  const vSel = sessions.some(s => s.view === 'dtl') ? 'dtl' : 'fo';
+  // the current #1 fault's key number over time, so the question "is my fix working?" is answered first
+  const { prios } = planData(), top = prios[0], tk = top && KEY_METRIC[top.id], tInfo = tk && METRIC_INFO[tk];
+  const tv = top && FAULTS[top.id]?.view;
+  const tList = tk ? sessions.filter(s => (tv === 'any' || !tv || s.view === tv) && Number.isFinite(s.summary?.[tk]?.mean)).slice().reverse() : [];
+  let verdictLine = '';
+  if (tList.length >= 2 && tInfo?.good) {
+    const a = tList[0].summary[tk].mean, b = tList.at(-1).summary[tk].mean, [g0, g1] = tInfo.good, dist2 = v => v < g0 ? g0 - v : v > g1 ? v - g1 : 0;
+    const da = dist2(a), db = dist2(b), word = db === 0 ? 'On target' : db < da * 0.8 ? 'Better' : db > da * 1.2 ? 'Worse' : 'About the same';
+    verdictLine = `${word}: ${plainValue(tk, a)} → ${plainValue(tk, b)} (target ${g0 <= 0 && g1 > 0 && ONE_SIDED.has(tk) ? 'under ' + plainValue(tk, g1) : plainValue(tk, g0) + ' to ' + plainValue(tk, g1)}).`;
+  }
+  const vSel = tList.length ? tList[0].view : sessions.some(s => s.view === 'dtl') ? 'dtl' : 'fo';
   view.innerHTML = `<h1>Progress</h1>
-  <section class="card"><div class="row" style="justify-content:space-between"><h3>Trend</h3>
+  ${top && tInfo ? `<section class="card"><p class="eyebrow">Your #1 fix</p><h2 style="margin:2px 0">${esc(PLAIN[top.id] || FAULTS[top.id]?.name)}</h2>
+    <p class="big-verdict">${esc(verdictLine || (tList.length < 2 ? 'Film the same angle again after some practice to see whether it\'s getting better.' : ''))}</p>
+    <svg class="chart" id="topTrend"></svg><p class="muted small">${esc(tInfo.label)}${tInfo.unit === ' TL' ? ' (estimate)' : ''} · shaded band = target · filled dots = your own videos, rings = RangeX replays (rougher)</p></section>` : ''}
+  <section class="card"><div class="row" style="justify-content:space-between"><h3>Other measures</h3>
     <div class="row"><div class="seg" id="pv"><button data-v="dtl">Down the line</button><button data-v="fo">Face on</button></div><select id="pm" style="width:auto"></select></div></div>
     <svg class="chart" id="trend"></svg><p class="muted small" id="trendNote"></p></section>
-  <section class="card list"><h3>All sessions</h3>${sessions.map(s => `<a class="sess" href="#session-${esc(s.id)}"><span><b>${esc(s.name)}</b><br><span class="muted small">${fmtDate(s.date)} · ${s.swingCount} swings · ${s.view === 'fo' ? 'face on' : 'down the line'}</span></span><span class="muted small">${s.faults[0] ? esc(FAULTS[s.faults[0].id]?.area || '') : 'Clean'}</span></a>`).join('')}</section>`;
+  <section class="card list"><h3>All sessions</h3>${sessions.map(s => `<a class="sess" href="#session-${esc(s.id)}"><span><b>${esc(s.name)}</b><br><span class="muted small">${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount === 1 ? '' : 's'} · ${s.view === 'fo' ? 'face on' : 'down the line'}${s.sim ? ' · RangeX' : ''}</span></span><span class="muted small">${s.faults[0] ? esc(PLAIN[s.faults[0].id] || FAULTS[s.faults[0].id]?.area || '') : 'No major fault'}</span></a>`).join('')}</section>`;
+  const drawTop = () => { const el = $('#topTrend'); if (el) lineChart(el, tList.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[tk].mean, hollow: !!s.sim })), tInfo); };
+  drawTop();
   let pv = vSel;
   const draw = () => {
     $('#pv').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === pv));
@@ -783,13 +881,13 @@ function renderProgress() {
     pm.innerHTML = keys.map(k => `<option value="${k}">${esc(METRIC_INFO[k].label)}</option>`).join('');
     if (keys.includes(cur)) pm.value = cur;
     const k = pm.value;
-    lineChart($('#trend'), list.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[k]?.mean })), METRIC_INFO[k] || {});
+    lineChart($('#trend'), list.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[k]?.mean, hollow: !!s.sim })), METRIC_INFO[k] || {});
     $('#trendNote').textContent = list.length < 2 ? 'Film the same angle again after some practice to see a trend.' : 'Shaded band = target range.';
   };
   $('#pv').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { pv = b.dataset.v; draw(); } });
   $('#pm').addEventListener('change', draw);
   draw();
-  const trendRO = new ResizeObserver(() => { if (!$('#trend')) return trendRO.disconnect(); draw(); });
+  const trendRO = new ResizeObserver(() => { if (!$('#trend')) return trendRO.disconnect(); draw(); drawTop(); });
   trendRO.observe($('#trend'));
 }
 
@@ -801,43 +899,73 @@ const latestVideoFaults = () => {
   return { latest, faults };
 };
 const SRC = { course: 'On course', range: 'Practice', video: 'Swing video' };
-const drillHTML = w => `${w.feel ? `<p><b>Feel:</b> ${esc(w.feel)}</p>` : ''}${w.drill ? `<p><b>Drill:</b> ${esc(w.drill)}</p>` : ''}${w.check ? `<p><b>Checkpoint:</b> ${esc(w.check)}</p>` : ''}`;
+const drillHTML = w => `${w.feel ? `<div class="dline"><b>Feel</b><p>${esc(w.feel)}</p></div>` : ''}${w.drill ? `<div class="dline"><b>Drill</b><p>${esc(w.drill)}</p></div>` : ''}${w.check ? `<div class="dline"><b>Check</b><p>${esc(w.check)}</p></div>` : ''}`;
 
-function renderPlan() {
+function planData() {
   const { latest, faults } = latestVideoFaults();
   const practice = practiceInsights(rangeSessions, settings.handed);
+  const prios = applyPractice(priorities(faults, stats, settings.handed), practice.boosts);
+  return { latest, faults, practice, prios, plan: practicePlan(prios, stats, 3) };
+}
+function renderPlan() {
+  const { latest, faults, practice, prios, plan } = planData();
   const rep = practiceReport(rangeSessions, settings.handed, { last: 5 });
   const V = gameVerdict({ stats, faults, FAULTS, practice: rep, clubs, handed: settings.handed, video: { sessions: sessions.length, latest: sessions[0]?.date } });
-  const prios = applyPractice(priorities(faults, stats, settings.handed), practice.boosts);
   const notes = courseInsights(stats);
-  const plan = practicePlan(prios, stats, 3);
   const cov = V.coverage, word = { strength: 'Strength', ok: 'OK', leak: 'Leak', unknown: 'No data' }, tag = { strength: 'ok', ok: 'warn', leak: 'bad', unknown: '' };
+  const toScr = V.toScratch && Math.abs(V.toScratch - V.handicap) > 0.3 ? ` · <span>about ${esc(Math.round(V.toScratch * 10) / 10)} strokes from scratch</span>` : '';
+  const missing = [!cov.course && 'on-course stats', !cov.video && 'a swing video', !cov.practice && 'practice shots'].filter(Boolean);
+  const mins = d => d.blocks.reduce((a, b) => a + b.mins, 0);
   view.innerHTML = `<h1>My game</h1>
-  <section class="card verdict"><p class="muted small">Your verdict · from what Swing Lab can see</p>
+  <section class="card verdict"><p class="muted small">Your verdict · confidence ${esc(V.confidence)}</p>
     <h2>${esc(V.headline)}</h2>
-    ${V.handicap !== null ? `<p><b>Handicap ${esc(V.handicap)}</b> · <span>${esc(V.level)}</span>${V.toScratch ? ` · <span>about ${esc(Math.round(V.toScratch * 10) / 10)} strokes from scratch</span>` : ''}${V.sgAll !== null ? ` · <span>strokes gained ${V.sgAll > 0 ? '+' : ''}${esc(V.sgAll.toFixed(1))} a round against your Arccos benchmark</span>` : ''}</p>` : ''}
-    <div class="cov">
-      <span class="tag ${cov.course ? 'ok' : ''}">${cov.course ? 'On-course stats' : 'No on-course stats'}</span>
-      <span class="tag ${cov.video ? 'ok' : ''}">${cov.video ? `${cov.video} swing video sessions` : 'No swing videos'}</span>
-      <span class="tag ${cov.practice ? 'ok' : ''}">${cov.practice ? `${cov.practice} practice shots` : 'No practice shots'}</span>
-      <span class="tag ${V.confidence === 'high' ? 'ok' : V.confidence === 'medium' ? 'warn' : 'bad'}">Confidence: ${esc(V.confidence)}</span>
-    </div>
+    ${V.handicap !== null ? `<p><b>Handicap ${esc(V.handicap)}</b>${toScr}${V.sgAll !== null ? ` · <span>strokes gained ${V.sgAll > 0 ? '+' : ''}${esc(V.sgAll.toFixed(1))} a round</span>` : ''}</p>` : ''}
     ${charts.areaBars(V.areas)}
-    <p class="muted small">${V.areas.some(a => a.sg !== null) ? 'Bars are strokes gained per round against your Arccos benchmark (0 = the benchmark). ' : ''}On-course numbers decide each rating when you have them; practice and swing videos explain why.</p>
+    ${missing.length ? `<p class="small">Missing: ${esc(missing.join(', '))}. <a href="${!cov.video ? '#analyze' : '#data'}">Add it</a></p>` : ''}
   </section>
-  ${V.priorities.length ? `<section class="card"><h3>Work on next</h3>${V.priorities.map((p, i) => `<details ${i === 0 ? 'open' : ''} class="prio"><summary>${i + 1}. ${esc(p.title)} <span class="tag">${esc(p.area)}</span></summary>${p.text ? `<p>${esc(p.text)}</p>` : ''}${p.why && p.why.length ? `<p class="muted small"><b>Also showing up:</b> ${esc(p.why.join('; '))}</p>` : ''}${drillHTML(p)}${p.fault ? `<p class="muted small"><span>Your swing videos show this too:</span> <b>${esc(FAULTS[p.fault]?.name || p.fault)}</b>. <span>The full fix is in the plan below.</span></p>` : ''}</details>`).join('')}</section>` : ''}
-  <section class="card"><h3>Area by area</h3>${V.areas.map(a => `<div class="area"><div class="row" style="justify-content:space-between"><b>${esc(a.name)}</b><span class="tag ${tag[a.rating]}">${esc(word[a.rating])}${a.basis === 'range' ? ' · practice only' : ''}</span></div>
-    ${a.evidence.length ? `<ul class="ev">${a.evidence.map(e => `<li class="${e.tone}"><span class="src">${esc(SRC[e.src])}</span> ${esc(e.text)}</li>`).join('')}</ul>` : `<p class="muted small">${a.id === 'short' || a.id === 'putting' ? 'Enter your Arccos short game and putting numbers on the Course tab to rate this.' : 'Add on-course stats, practice shots or a swing video to rate this.'}</p>`}</div>`).join('')}</section>
-  ${V.notes.length ? `<section class="card"><h3>Practice and course together</h3><ul>${V.notes.map(n => `<li>${esc(n.text)}</li>`).join('')}</ul></section>` : ''}
-  <div class="row" style="margin:6px 0 18px;gap:8px"><a class="btn small" href="#practice">Practice by club</a><a class="btn small" href="#data">Update my data</a></div>
-  <h2 style="margin-top:8px">Your plan</h2>
-  <p class="muted">Built from your latest ${latest.map(s => s.view === 'fo' ? 'face-on' : 'down-the-line').join(' and ') || ''} analysis${notes.length ? ' and your course stats' : ''}.</p>
-  ${!latest.length ? '<div class="card"><p>Analyse a swing first and your priorities appear here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></div>' : ''}
-  ${notes.length ? `<section class="card"><h3>Where your strokes go</h3><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></section>` : `<section class="card"><h3>Add your Arccos stats</h3><p class="muted">Enter your strokes gained and miss pattern on the Course tab so your plan balances swing work against short game and putting.</p><a class="btn small" href="#data">Import Arccos stats</a></section>`}
-  ${rangeSessions.length ? '' : `<section class="card"><h3>Add practice numbers</h3><p class="muted">Paste your range or launch-monitor shots (RangeX or similar) so club path, face, strike and dispersion count toward your priorities.</p><a class="btn small" href="#data">Import practice data</a></section>`}
-  ${prios.length ? `<section class="card"><h3>Priorities</h3>${prios.map((p, i) => `<details ${i === 0 ? 'open' : ''}><summary>${i + 1}. ${esc(FAULTS[p.id]?.name || p.id)}</summary><p><b>Measured:</b> ${esc(p.evidence)}</p>${p.why.length ? `<p><b>Course link:</b> ${esc(p.why.join('; '))}.</p>` : ''}${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
-  ${prios.length ? `<section class="card"><h3>This week: 3 practice sessions</h3>${plan.map(d => `<div class="plan-day"><b>Session ${d.day} · about ${d.blocks.reduce((a, b) => a + b.mins, 0)} min</b><ul>${d.blocks.map(b => `<li>${b.mins} min: ${esc(b.text)}</li>`).join('')}</ul></div>`).join('')}</section>` : ''}
-  <section class="card"><h3>Fault library</h3><p class="muted small">Every fault Swing Lab can detect, with the full fix.</p>${Object.keys(FAULTS).map(id => `<details><summary>${esc(FAULTS[id].name)} <span class="tag">${FAULTS[id].view === 'fo' ? 'Face on' : FAULTS[id].view === 'dtl' ? 'Down the line' : 'Any angle'}</span></summary>${fixHTML(id)}</details>`).join('')}</section>`;
+  ${V.priorities.length ? `<section class="card"><h3>Work on next</h3>${V.priorities.map((p, i) => `<details ${i === 0 ? 'open' : ''} class="prio"><summary>${i + 1}. ${esc(p.fault && PLAIN[p.fault] && (p.title === FAULTS[p.fault]?.name || /swing/i.test(p.area || '')) ? PLAIN[p.fault] : p.title)} <span class="tag">${esc(p.area)}</span></summary>${p.text ? `<p>${esc(unitsText(plainTL(p.text)))}</p>` : ''}${drillHTML({ feel: p.feel, drill: unitsText(p.drill), check: unitsText(plainTL(p.check)) })}${(p.why || []).filter(w => w && w.toLowerCase() !== String(p.title).toLowerCase()).length ? `<p class="muted small"><b>Also showing up:</b> ${esc(unitsText(plainTL(p.why.filter(w => w.toLowerCase() !== String(p.title).toLowerCase()).join('; '))))}</p>` : ''}${p.fault && FAULTS[p.fault] ? `<details><summary>Full fix: ${esc(FAULTS[p.fault].name)}</summary>${fixHTML(p.fault)}</details>` : ''}</details>`).join('')}</section>` : ''}
+  ${plan.length && prios.length ? `<section class="card"><h3>This week: ${plan.length} practice sessions</h3><p class="muted small">Start one at the bay: one block at a time, with a ball counter and what to check.</p>
+    ${plan.map(d => `<div class="pday"><div><b>Session ${d.day}</b> <span class="muted small">· about ${mins(d)} min · ${d.blocks.length} blocks</span><p class="small muted">${esc(d.blocks.map(b => b.title || b.text.split(':')[0]).join(' → '))}</p></div><a class="btn small primary" href="#bay" data-day="${d.day}">Start</a></div>`).join('')}</section>`
+    : !latest.length ? '<section class="card"><p>Analyse a swing first and your plan appears here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></section>' : ''}
+  <section class="card"><h3>Area by area</h3>${V.areas.map(a => `<details class="area"><summary><b>${esc(a.name)}</b><span class="tag ${tag[a.rating]}">${esc(word[a.rating])}${a.basis === 'range' ? ' · practice only' : ''}</span></summary>
+    ${a.evidence.length ? `<ul class="ev">${a.evidence.map(e => `<li class="${e.tone}"><span class="src">${esc(SRC[e.src])}</span> ${esc(unitsText(plainTL(e.text)))}</li>`).join('')}</ul>` : `<p class="muted small">${a.id === 'short' || a.id === 'putting' ? 'Enter your Arccos short game and putting numbers in Data &amp; settings (the gear at the top) to rate this.' : 'Add on-course stats, practice shots or a swing video to rate this.'}</p>`}</details>`).join('')}</section>
+  ${notes.length || V.notes.length ? `<details class="card fold"><summary><div><h3>On the course</h3><span class="muted">Where your strokes go, practice against course</span></div></summary>
+    ${notes.length ? `<ul>${notes.map(n => `<li>${esc(unitsText(n))}</li>`).join('')}</ul>` : ''}${V.notes.length ? `<ul>${V.notes.map(n => `<li>${esc(unitsText(n.text))}</li>`).join('')}</ul>` : ''}</details>` : ''}
+  <div class="linkrow"><a class="btn small" href="#faults">Fault library</a><a class="btn small" href="#quiz">Course-management quiz</a><a class="btn small" href="#data">Update my data</a></div>`;
+  view.querySelectorAll('[data-day]').forEach(a => a.addEventListener('click', () => { saveKV('bay', { day: +a.dataset.day, block: 0, balls: {}, at: Date.now() }); }));
+}
+
+function renderFaults() {
+  view.innerHTML = `<p><a class="back" href="#plan">← My game</a></p><h1>Fault library</h1><p class="muted">Every fault Swing Lab can detect, with the full fix.</p>
+  <section class="card">${Object.keys(FAULTS).map(id => `<details><summary>${esc(PLAIN[id] || FAULTS[id].name)} <span class="tag">${FAULTS[id].view === 'fo' ? 'Face on' : FAULTS[id].view === 'dtl' ? 'Down the line' : 'Any angle'}</span></summary><p class="muted small">${esc(FAULTS[id].name)}</p>${fixHTML(id)}</details>`).join('')}</section>`;
+}
+
+// Bay mode: this week's session one block at a time, big text, a ball counter and what to check. Remembers where you stopped (kv bay).
+async function renderBay() {
+  const { plan } = planData();
+  const st = (await store.get('kv', 'bay').catch(() => null)) || { day: 1, block: 0, balls: {} };
+  const d = plan.find(x => x.day === st.day) || plan[0];
+  if (!d) { view.innerHTML = '<section class="card"><h2>No plan yet</h2><p>Analyse a swing first and your week\'s practice appears here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></section>'; return; }
+  const draw = () => {
+    const i = Math.min(st.block, d.blocks.length - 1), b = d.blocks[i], n = st.balls[i] || 0, last = i === d.blocks.length - 1;
+    const parts = b.title ? [b.title, b.text.slice(b.text.indexOf(b.title) + b.title.length).replace(/^[^:]*:\s*/, '')] : [b.text.split(':')[0], b.text.split(':').slice(1).join(':').trim()];
+    view.innerHTML = `<div class="row" style="justify-content:space-between"><a class="back" href="#plan">← My game</a><span class="muted small">Session ${d.day} · block ${i + 1} of ${d.blocks.length}</span></div>
+    <div class="dots" aria-hidden="true">${d.blocks.map((_, k) => `<i class="${k < i ? 'done' : k === i ? 'on' : ''}"></i>`).join('')}</div>
+    <section class="card bay"><p class="eyebrow">${b.mins} min${/^Warm-up \(/.test(b.text) ? ' · warm up first: 15 balls, wedge to 7-iron' : ''}</p><h2>${esc(parts[0])}</h2>${parts[1] ? `<p class="reps">${esc(unitsText(parts[1]))}</p>` : ''}
+      ${b.how ? `<details><summary>How to do it</summary><p>${esc(b.how)}</p></details>` : ''}
+      ${b.check ? `<div class="do"><b>Check</b><p>${esc(unitsText(plainTL(b.check)))}</p></div>` : ''}
+      <div class="counter"><button class="btn" id="bMinus" aria-label="One ball less">−</button><div><span class="n" id="bN">${n}</span><span class="muted small">balls</span></div><button id="bPlus" aria-label="One more ball">+1</button></div>
+      <div class="row"><button class="btn" id="bPrev" ${i ? '' : 'disabled'}>Back</button><button class="btn primary" id="bNext" style="flex:1">${last ? 'Finish session' : 'Next block'}</button></div></section>`;
+    const save = () => saveKV('bay', { ...st, at: Date.now() });
+    $('#bPlus').addEventListener('click', () => { st.balls[i] = (st.balls[i] || 0) + 1; $('#bN').textContent = st.balls[i]; save(); });
+    $('#bMinus').addEventListener('click', () => { st.balls[i] = Math.max(0, (st.balls[i] || 0) - 1); $('#bN').textContent = st.balls[i]; save(); });
+    $('#bPrev').addEventListener('click', () => { st.block = Math.max(0, i - 1); save(); draw(); });
+    $('#bNext').addEventListener('click', () => {
+      if (last) { const tot = Object.values(st.balls).reduce((a, x) => a + x, 0); saveKV('bay', { day: d.day % plan.length + 1, block: 0, balls: {}, at: Date.now() }); toast(`Session ${d.day} done${tot ? `: ${tot} balls` : ''}`); location.hash = 'plan'; return; }
+      st.block = i + 1; save(); draw(); scrollTo(0, 0);
+    });
+  };
+  draw();
 }
 
 // ---------------- Practice (launch-monitor shots by club) ----------------
@@ -932,17 +1060,21 @@ function drawRx() {
   const card = $('#rxCard'); if (!card) return;
   card.hidden = !rxPending.length;
   if (!rxPending.length) { card.innerHTML = ''; return; }
-  card.innerHTML = `<h3>Shot numbers from your videos</h3>
-    <p class="muted small">Read from the RangeX screen in each video. Check each against its picture and fix anything marked "check" or left empty, then save. They go to the Practice tab.</p>
-    <label class="f">Distances on the screen are in<select id="rxUnit"><option value="m">metres</option><option value="yd">yards</option></select></label>
-    ${rxPending.map((r, i) => `<div class="rxshot" data-i="${i}">
+  // only what needs a decision up front (the club and the numbers marked check or empty); the ones that read well are folded
+  const field = (r, [k, label, unit]) => { const v = r.vals[k], miss = !Number.isFinite(v), check = !miss && !r.sure[k];
+    return `<label class="f${miss || check ? ' rxwarn' : ''}"><span>${esc(label)}${miss ? ' <span class="tag bad">empty</span>' : check ? ' <span class="tag warn">check</span>' : ''}</span><input data-k="${k}" inputmode="decimal" value="${esc(rxShow(k, v))}" placeholder="${unit === 'dist' ? '' : esc(unit)}"></label>`; };
+  const unsure = (r, k) => !Number.isFinite(r.vals[k]) || !r.sure[k];
+  card.innerHTML = `<h3>Check ${rxPending.length === 1 ? 'this shot' : `these ${rxPending.length} shots`}</h3>
+    <p class="muted small">Read from the RangeX screen. Compare the marked numbers with the picture, then save to Practice.</p>
+    ${rxPending.map((r, i) => { const bad = RX_ROWS.filter(([k]) => unsure(r, k)), ok = RX_ROWS.filter(([k]) => !unsure(r, k));
+      return `<div class="rxshot" data-i="${i}">
       <p><b>${esc(r.name)}</b> <span class="muted small">${esc(new Date(r.date).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></p>
       ${r.pic ? `<img class="rxpic" src="${esc(r.pic)}" alt="The shot numbers in the video">` : ''}
-      <div class="rxgrid"><label class="f">Club<input data-club value="${esc(r.club)}" placeholder="56, 7i, Driver" autocapitalize="off"></label>
-      ${RX_ROWS.map(([k, label, unit]) => { const v = r.vals[k], miss = !Number.isFinite(v), check = !miss && !r.sure[k];
-        return `<label class="f${miss || check ? ' rxwarn' : ''}"><span>${esc(label)}${miss ? ' <span class="tag bad">empty</span>' : check ? ' <span class="tag warn">check</span>' : ''}</span><input data-k="${k}" inputmode="decimal" value="${esc(rxShow(k, v))}" placeholder="${unit === 'dist' ? '' : esc(unit)}"></label>`; }).join('')}</div>
-      <div class="row"><button class="btn small primary" data-save>Save shot</button><button class="btn small ghost" data-drop>Discard</button></div>
-      <p class="small" data-out></p></div>`).join('')}
+      <div class="rxgrid rxbig"><label class="f">Club<input data-club value="${esc(r.club)}" placeholder="56, 7i, Driver" autocapitalize="off"></label>${bad.map(x => field(r, x)).join('')}</div>
+      ${ok.length ? `<details class="rxok"><summary>${ok.length} number${ok.length === 1 ? '' : 's'} read clearly</summary><div class="rxgrid">${ok.map(x => field(r, x)).join('')}</div></details>` : ''}
+      <div class="row"><button class="btn primary" data-save>Save shot</button><button class="btn small ghost" data-drop>Discard</button></div>
+      <p class="small" data-out></p></div>`; }).join('')}
+    <details class="rxok"><summary>Screen units</summary><label class="f">Distances on the RangeX screen are in<select id="rxUnit"><option value="m">metres</option><option value="yd">yards</option></select></label></details>
     ${rxPending.length > 1 ? '<div class="row"><button class="btn primary" id="rxAll">Save all shots</button></div>' : ''}`;
   $('#rxUnit').value = settings.rxMetres === false ? 'yd' : 'm';
   $('#rxUnit').addEventListener('change', e => { settings.rxMetres = e.target.value === 'm'; saveKV('settings', settings); });
@@ -1129,21 +1261,29 @@ function renderPractice(fromSync) {
   const pm = (st, d = 0) => Number.isFinite(st.mean) ? `${f(st.mean, d)}${Number.isFinite(st.sd) ? ` <small>±${f(st.sd, d)}</small>` : ''}` : '–';
   const side = st => Number.isFinite(st.mean) ? `${f(Math.abs(st.mean))} ${st.mean > 0.5 ? 'R' : st.mean < -0.5 ? 'L' : ''}${Number.isFinite(st.sd) ? ` <small>±${f(st.sd)}</small>` : ''}` : '–';
   const flip = settings.handed === 'left' ? -1 : 1, T = TARGETS[c.kind] || {};
+  // distances shown in the units setting (stored in yards)
+  const k = metres() ? 0.9144 : 1, kv = v => Number.isFinite(v) ? v * k : v;
+  const cvStat = st => st ? { ...st, mean: kv(st.mean), sd: kv(st.sd) } : st;
+  const cvShot = x => ({ ...x, carry: kv(x.carry), total: kv(x.total), side: kv(x.side) });
+  const shotsU = c.shots.map(cvShot);
+  // gap notes only between clubs next to each other in your bag (a gap to a club you didn't hit that day isn't a gap)
+  const bag = clubs.map(x => imp.normClub(x.club)).filter(Boolean), nextInBag = (a, b) => { const i = bag.indexOf(imp.normClub(a)), j = bag.indexOf(imp.normClub(b)); return i >= 0 && j >= 0 && Math.abs(i - j) === 1; };
+  const gapNotes = rep.gaps.filter(g => g.gap < 6 || (g.gap > 18 && nextInBag(g.from, g.to)));
   view.innerHTML = `<h1>Practice</h1>
-  <p class="muted"><span>${rep.total} shots from ${rep.sessions} session${rep.sessions === 1 ? '' : 's'}</span>${rep.lastDate ? ` · <span>Latest session</span> <span>${fmtDate(rep.lastDate)}</span>` : ''}<br><span class="small">Distances in yards, speeds in mph.</span></p>
+  <p class="muted"><span>${rep.total} shots from ${rep.sessions} session${rep.sessions === 1 ? '' : 's'}</span>${rep.lastDate ? ` · <span>Latest session</span> <span>${fmtDate(rep.lastDate)}</span>` : ''}<br><span class="small">Distances in ${metres() ? 'metres' : 'yards'}, speeds in mph.</span></p>
   ${syncLine()}
   ${lastOpts.length > 1 ? `<div class="seg" id="prLast" style="margin-bottom:12px">${lastOpts.map(([n, l]) => `<button data-n="${n}" class="${n === practiceView.last ? 'on' : ''}" aria-pressed="${n === practiceView.last}">${l}</button>`).join('')}</div>` : ''}
-  <section class="card"><h3>Your clubs</h3>${charts.gapping(rep.clubs)}
+  <section class="card"><h3>Your clubs</h3>${charts.gapping(rep.clubs.map(x => ({ ...x, stats: { ...x.stats, carry: cvStat(x.stats.carry), total: cvStat(x.stats.total) } })))}
     <p class="muted small">Bar = average carry, whisker = ± one standard deviation, orange tick = total with roll.</p>
-    ${rep.gaps.filter(g => g.gap < 6 || g.gap > 18).map(g => `<p class="small"><b>${esc(g.from)} → ${esc(g.to)}</b> <span>${g.gap < 6 ? `Only ${g.gap} yd apart: check lofts or strike.` : `${g.gap} yd apart: a club or a stock three-quarter shot could fill the gap.`}</span></p>`).join('')}
+    ${gapNotes.map(g => `<p class="small"><b>${esc(g.from)} → ${esc(g.to)}</b> <span>${esc(unitsText(g.gap < 6 ? `Only ${g.gap} yd apart: check lofts or strike.` : `${g.gap} yd apart: a stock three-quarter shot with the longer club could fill the gap.`))}</span></p>`).join('')}
     <div class="clubpick" id="prClub" role="group" aria-label="Club">${rep.clubs.map(x => `<button data-c="${esc(x.club)}" class="${x.club === c.club ? 'on' : ''}" aria-pressed="${x.club === c.club}"><b>${esc(x.club)}</b><span>${x.n} shot${x.n === 1 ? '' : 's'}</span>${x.work.length ? `<i class="bad">${x.work.length} to work on</i>` : x.good.length ? '<i class="ok">Looking good</i>' : ''}</button>`).join('')}</div>
   </section>
   <section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(c.club)}</h2><span class="muted small">${c.n} shot${c.n === 1 ? '' : 's'}</span></div>
     ${c.club === 'Unknown' ? '<p class="qfb bad">These shots have no club. Load them again on the Import page with the club filled in and they move to the right club.</p>' : ''}
     ${c.early ? `<p class="muted small">Early read: ${c.n} shot${c.n === 1 ? '' : 's'}. Ten or more of one club give a reliable picture.</p>` : ''}
     <div class="tiles">
-      <div><span>Carry</span><b>${pm(c.stats.carry)}</b></div>
-      <div><span>Offline</span><b>${side(c.stats.side)}</b></div>
+      <div><span>Carry</span><b>${pm(cvStat(c.stats.carry))}</b></div>
+      <div><span>Offline</span><b>${side(cvStat(c.stats.side))}</b></div>
       <div><span>Smash</span><b>${f(c.stats.smash.mean, 2)}</b>${T.smash ? `<small>target ${T.smash[0].toFixed(2)}+</small>` : ''}</div>
       <div><span>Club speed</span><b>${pm(c.stats.clubSpeed)}</b></div>
       <div><span>Path / face</span><b>${f(c.stats.path.mean, 1)}° / ${f(c.stats.face.mean, 1)}°</b></div>
@@ -1151,16 +1291,16 @@ function renderPractice(fromSync) {
     </div>
     ${c.flagged.length ? `<p class="muted small">${c.flagged.length} shot${c.flagged.length === 1 ? '' : 's'} had club numbers the launch monitor clearly misread (${esc(c.flagged[0].why)}); only ${c.flagged.length === 1 ? 'its' : 'their'} ball flight is used.</p>` : ''}
     <div class="gw">
-      <div><h3 class="good">Doing well</h3>${c.good.length ? `<ul>${c.good.map(g => `<li><b>${esc(g.title)}</b> ${esc(g.text)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing at target level yet.</p>'}</div>
-      <div><h3 class="bad">Work on</h3>${c.work.length ? c.work.map((w, i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(w.title)}</summary><p>${esc(w.text)}</p>${drillHTML(w)}</details>`).join('') : '<p class="muted small">Nothing stands out. Keep it sharp.</p>'}</div>
+      <div><h3 class="good">Doing well</h3>${c.good.length ? `<ul>${c.good.map(g => `<li><b>${esc(g.title)}</b> ${esc(unitsText(g.text))}</li>`).join('')}</ul>` : '<p class="muted small">Nothing at target level yet.</p>'}</div>
+      <div><h3 class="bad">Work on</h3>${c.work.length ? c.work.map((w, i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(w.title)}</summary><p>${esc(unitsText(w.text))}</p>${drillHTML({ feel: w.feel, drill: unitsText(w.drill), check: unitsText(w.check) })}</details>`).join('') : '<p class="muted small">Nothing stands out. Keep it sharp.</p>'}</div>
     </div>
   </section>
   <section class="grid pcharts">
-    ${(x => x ? `<div class="card"><h3>Where they land</h3>${x}<p class="muted small">Seen from above. Dashed ellipse = where most shots land; cross = average. Darker dots are the latest session.</p></div>` : '')(charts.dispersion(c.shots))}
+    ${(x => x ? `<div class="card"><h3>Where they land</h3>${x}<p class="muted small">Seen from above. Dashed ellipse = where most shots land; cross = average. Darker dots are the latest session.</p></div>` : '')(charts.dispersion(shotsU, { unit: U() }))}
     ${(x => x ? `<div class="card"><h3>Face and path</h3>${x}<p class="muted small">On the dashed line the face matches the path and the ball flies straight along it. The further a dot sits from the line, the more the ball curves.</p></div>` : '')(charts.facePath(c.shots, { flip }))}
-    ${(x => x ? `<div class="card"><h3>Strike</h3>${x}<p class="muted small">Red dots are off-centre strikes.</p></div>` : '')(charts.strike(c.shots, T.smash))}
+    ${(x => x ? `<div class="card"><h3>Strike</h3>${x}<p class="muted small">Green band = centred strike. Dots below it hit off-centre; red dots are well off-centre.</p></div>` : '')(charts.strike(c.shots, T.smash))}
     ${(x => x ? `<div class="card"><h3>Launch and spin</h3>${x}</div>` : '')(T.spin ? charts.launchSpin(c.shots, { spin: T.spin, launch: T.launch }) : '')}
-    ${(x => x ? `<div class="card"><h3>Carry by session</h3>${x}</div>` : '')(charts.sessionTrend(c.shots, 'carry', { label: 'Carry by session' }))}
+    ${(x => x ? `<div class="card"><h3>Carry by session (${U()})</h3>${x}</div>` : '')(charts.sessionTrend(shotsU, 'carry', { label: 'Carry by session' }))}
     ${(x => x ? `<div class="card"><h3>Smash by session</h3>${x}</div>` : '')(charts.sessionTrend(c.shots, 'smash', { label: 'Smash by session', band: T.smash ? T.smash[0] : null, digits: 2 }))}
   </section>
   <div class="row" style="gap:8px"><a class="btn small" href="#plan">See your overall verdict</a><a class="btn small" href="#data">Add practice shots</a></div>`;
@@ -1170,28 +1310,27 @@ function renderPractice(fromSync) {
 }
 
 // ---------------- Course (Arccos) ----------------
-function renderCourse() {
-  view.innerHTML = `<h1>On the course</h1>
-  <a class="btn primary" href="#data" style="margin-bottom:16px">Import Arccos &amp; practice data</a>
-  <section class="grid">
-  <div class="card"><h3>Club picker</h3><p class="muted small">Enter the distance from your rangefinder. Uses your Arccos Smart Distances below.</p>
+// Arccos stats, club distances, the club picker and backups (they had their own Course tab; now part of Data & settings).
+function courseHTML() {
+  return {
+  picker: `<details class="card fold"><summary><div><h3>Club picker</h3><span class="muted">Plays-like distance from your club distances</span></div></summary><p class="muted small">Enter the distance from your rangefinder. Uses your club distances above.</p>
     <div class="opts"><label class="f">Distance (yd)<input id="cp-d" type="number" inputmode="numeric" placeholder="150"></label>
     <label class="f">Elevation (yd, + uphill)<input id="cp-e" type="number" inputmode="numeric" value="0"></label>
     <label class="f">Wind (mph, + into)<input id="cp-w" type="number" inputmode="numeric" value="0"></label>
     <label class="f">Temperature (°F)<input id="cp-t" type="number" inputmode="numeric" value="70"></label></div>
-    <div id="cp-out" style="margin-top:14px"></div></div>
-  <div class="card"><h3>Where you lose strokes</h3><div id="insights"></div></div>
-  </section>
-  <section class="card"><h3>Your Arccos stats</h3>
+    <div id="cp-out" style="margin-top:14px"></div></details>`,
+  stats: `<details class="card fold"><summary><div><h3>Your Arccos numbers</h3><span class="muted">${stats._updated ? 'Last updated ' + fmtDate(stats._updated) + ' · tap to edit' : 'Type them in instead of pasting'}</span></div></summary>
     <p class="muted small">Arccos doesn't offer a public way for other apps to read your data, so copy these from the Arccos app (Analyze → Strokes Gained, Driving and Putting). They save as you type and feed your plan.</p>
     <div class="opts" id="stats">${STAT_FIELDS.map(f => `<label class="f">${esc(f.label)}<input type="number" inputmode="decimal" step="${f.step}" data-k="${f.id}" value="${Number.isFinite(stats[f.id]) ? stats[f.id] : ''}"></label>`).join('')}</div>
-    <p class="muted small" id="statsSaved">${stats._updated ? 'Last updated ' + fmtDate(stats._updated) : ''}</p></section>
-  <section class="card"><h3>Club distances</h3><p class="muted small">From Arccos Smart Distance (carry and total, in yards). You can also paste lines like <code>7i, 155, 165</code>.</p>
+    <p class="muted small" id="statsSaved">${stats._updated ? 'Last updated ' + fmtDate(stats._updated) : ''}</p></details>`,
+  clubs: `<section class="card"><h3>Club distances</h3><p class="muted small">From Arccos Smart Distance (carry and total, in yards). You can also paste lines like <code>7i, 155, 165</code>.</p>
     <div class="scroll"><table><thead><tr><th>Club</th><th>Carry</th><th>Total</th></tr></thead><tbody id="clubs"></tbody></table></div>
     <div class="row" style="margin-top:10px"><button class="btn small" id="addClub">Add club</button><button class="btn small" id="paste">Paste list</button></div>
-    <div id="pasteBox" hidden><p></p><textarea id="pasteText" rows="6" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)" placeholder="Driver, 245, 265&#10;7i, 155, 165"></textarea><button class="btn small primary" id="pasteGo">Import</button></div></section>
-  <section class="card"><h3>Your data</h3><p class="muted small">Everything stays on this device. Back it up or move it to another device with a file.</p>
-    <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>`;
+    <div id="pasteBox" hidden><p></p><textarea id="pasteText" rows="6" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)" placeholder="Driver, 245, 265&#10;7i, 155, 165"></textarea><button class="btn small primary" id="pasteGo">Import</button></div></section>`,
+  backup: `<section class="card"><h3>Backup</h3><p class="muted small">Everything stays on this device. Back it up or move it to another device with a file.</p>
+    <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>` };
+}
+function wireCourse() {
 
   const drawClubs = () => {
     $('#clubs').innerHTML = clubs.map((c, i) => `<tr><td><input data-i="${i}" data-f="club" value="${esc(c.club)}"></td><td><input data-i="${i}" data-f="carry" type="number" inputmode="numeric" value="${esc(c.carry)}"></td><td><input data-i="${i}" data-f="total" type="number" inputmode="numeric" value="${esc(c.total)}"></td></tr>`).join('');
@@ -1203,8 +1342,8 @@ function renderCourse() {
     const r = pickClub(d, clubs.map(c => ({ ...c, carry: +c.carry })), { elevation: +$('#cp-e').value || 0, wind: +$('#cp-w').value || 0, temp: +($('#cp-t').value || 70) });
     $('#cp-out').innerHTML = `<p class="muted small">Plays like ${r.playsLike} yd</p><div class="club-out">${esc(r.pick.club)}</div><p>Carries ${r.pick.carry} yd${r.alt ? `. Between clubs: a full ${esc(r.alt.club)} (${r.alt.carry}) is also an option if there's trouble long.` : '.'}</p>`;
   };
-  const drawInsights = () => { const n = courseInsights(stats); $('#insights').innerHTML = n.length ? `<ul>${n.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Enter your strokes gained below to see where your strokes go.</p>'; };
-  drawClubs(); drawInsights(); pick();
+  const drawInsights = () => {};
+  drawClubs(); pick();
   ['#cp-d', '#cp-e', '#cp-w', '#cp-t'].forEach(s => $(s).addEventListener('input', pick));
   $('#stats').addEventListener('input', e => {
     const k = e.target.dataset.k; if (!k) return;
@@ -1241,7 +1380,7 @@ function renderCourse() {
       if (d.quiz && !(await store.get('kv', 'quiz').catch(() => null))) await saveKV('quiz', d.quiz);
       for (const s of d.sessions || []) { if (!sessions.some(x => x.id === s.id)) { await store.put('sessions', s); sessions.push(s); } }
       sessions.sort((a, b) => b.date - a.date);
-      toast('Backup imported'); renderCourse();
+      toast('Backup imported'); renderData();
     } catch (err) { toast('Could not import: ' + err.message); }
   });
   $('#wipe').addEventListener('click', async () => {
@@ -1265,42 +1404,22 @@ let pendingArccos = null, pendingShots = null;
 
 function renderData() {
   const ins = practiceInsights(rangeSessions, settings.handed);
-  view.innerHTML = `<h1>Import your data</h1>
-  <p class="muted">Paste numbers from Arccos and from your practice sessions. Swing Lab checks what it found before saving, then uses it in your priorities, plan, club picker and quiz. Everything stays on this device.</p>
+  const C = courseHTML();
+  view.innerHTML = `<h1>Data &amp; settings</h1>
+  <p class="muted">Connections, your Arccos stats and club distances, app settings and backups. Everything stays on this device.</p>
+  <nav class="scroll jump">${[['set', 'Settings'], ['syncCard', 'Data repo'], ['drvSetup', 'Google Drive'], ['arc', 'Arccos'], ['clubsCard', 'Clubs'], ['pract', 'Practice shots'], ['help', 'Something wrong?']].map(([i, t]) => `<a href="#data" data-jump="${i}">${t}</a>`).join('')}</nav>
 
-  <section class="card"><h2>1. Arccos stats</h2>
-    <details><summary>What to copy from Arccos</summary>
-      <p class="muted small">The Arccos web dashboard is usually easiest for copying text; in the phone app you can type the numbers in instead. Section names can differ slightly between versions. Copy any of these, in any order, and paste them all in one go:</p>
-      <ol>${ARCCOS_GUIDE.map(([t, d]) => `<li><b>${esc(t)}:</b> ${esc(d)}</li>`).join('')}</ol>
-      <p class="muted small">Simple lines also work, e.g. <code>Putting -0.8</code>, <code>Fairways hit 52%</code>, <code>7i 154</code>.</p>
-    </details>
-    <textarea id="arcText" rows="7" placeholder="Handicap 8.4&#10;Driving -1.2&#10;Approach -0.6&#10;Short game 0.3&#10;Putting -0.4&#10;Fairways hit 48%&#10;Missed right 38%&#10;Driver 252&#10;7i 154"></textarea>
-    <div class="row"><button class="btn primary" id="arcRead">Read Arccos data</button></div>
-    <div id="arcOut"></div>
-  </section>
-
-  <section class="card"><h2>2. Practice numbers (RangeX, launch monitors)</h2>
-    <details><summary>What to paste</summary>
-      <p class="muted small"><b>RangeX:</b> open a shot's share link, select all the text on the page, copy, and paste it here, then Save shots. Enter the club first: the shot page doesn't say which club it was. Shots saved on the same day go into one session, and a shot saved twice is skipped, so you can add them one at a time. A shot file Claude made for you (CSV) loads with the file button below.</p><p class="muted small">From any other launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
-      <ul>
-        <li><b>Needed:</b> Club and Carry (or Total).</li>
-        <li><b>Very useful:</b> Offline/side (dispersion), Club path and Face angle (confirms or rules out an over-the-top move), Ball speed and Club speed (strike quality via smash factor), Attack angle.</li>
-        <li>Left/right can be signed numbers or values like <code>12 L</code> / <code>8 R</code>.</li>
-      </ul>
-    </details>
-    <div class="opts"><label class="f">Session name<input id="rgName" placeholder="Range, Tuesday"></label><label class="f">Club (if the data doesn't say)<input id="rgClub" placeholder="7i"></label><label class="f">Or load a CSV file<input id="rgFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label></div>
-    <textarea id="rgText" rows="7" placeholder="Club, Carry, Total, Offline, Ball Speed, Club Speed, Club Path, Face Angle&#10;7i, 152, 160, 5 R, 112, 84, -3.1, -0.5&#10;7i, 148, 155, 12 R, 110, 84, -4.0, 1.0"></textarea>
-    <div class="row"><button class="btn primary" id="rgRead">Read practice data</button></div>
-    <div id="rgOut"></div>
-  </section>
-
+  <section class="card" id="set"><h2>App settings</h2><div class="opts">
+    <label class="f">Distances in<select id="s-units"><option value="m">metres</option><option value="yd">yards</option></select></label>
+    <label class="f">You swing<select id="s-hand"><option value="right">Right-handed</option><option value="left">Left-handed</option></select></label>
+    <label class="f">Tracking accuracy<select id="s-q"><option value="full">Standard (faster)</option><option value="heavy">High (slower, best for slow-motion)</option></select></label></div>
+    <p></p><label class="check"><input type="checkbox" id="s-save"> Keep swing videos on this device for playback</label></section>
   <section class="card" id="syncCard"><h2>Sync from your data repo</h2>
     <p class="muted">Pull the shots your RangeX analyst saves in your private GitHub repo straight into the Practice tab. The app reads that one file with a read-only key you make. The key stays on this phone and is not included in backups.</p>
     ${syncCfg && syncCfg.token ? `<p><b>${esc(syncCfg.repo)}</b> <span class="muted small">${esc(syncCfg.path)}</span></p>${syncLine()}
       <p class="muted small">The Practice tab syncs by itself when you open it (at most every 10 minutes). Shots you delete here come back on the next sync unless they are also removed from the file in your repo.</p>
       <div class="row"><button class="btn small" id="syncEdit">Change settings</button> <button class="btn small danger" id="syncOff">Disconnect</button></div>
-      <h3>Something went wrong?</h3><p class="muted small">Send diagnostics writes one file, ${esc(repoSync.DIAG_PATH)}, to this repo so Claude can see what the app did: your last analysis video by video, your recent reports with their key frames, and settings. Never your tokens. It needs the token's Contents permission set to "Read and write".</p>
-      <div class="row"><button class="btn small" id="diagSend2">Send diagnostics to Claude</button></div>` : ''}
+` : ''}
     <div id="syncForm" ${syncCfg && syncCfg.token ? 'hidden' : ''}>
       <div class="opts"><label class="f">Repo<input id="syRepo" placeholder="owner/name" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.repo || '')}"></label>
       <label class="f">File<input id="syPath" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(syncCfg?.path || repoSync.DEFAULT_PATH)}"></label>
@@ -1339,11 +1458,35 @@ function renderData() {
       </ol><p class="muted small">When you sign in, Google warns that it hasn't verified the app: that's expected for an app only you use. Press Continue. The sign-in lasts an hour, after which the Analyze tab asks you to sign in again. To remove access at any time, open your Google Account, Security, Third-party connections.</p></details>
     </div>
   </section>
-
-  <section class="card"><h2>3. Practice swing videos</h2>
-    <p>Save the swing videos from RangeX (or your camera roll) to your phone, then analyse them on the Analyze tab. Set the camera angle if the app can't tell, and analyse videos from one session together.</p>
-    <a class="btn" href="#analyze">Go to Analyze</a>
+  <section class="card" id="arc"><h2>Arccos stats</h2>
+    <details><summary>What to copy from Arccos</summary>
+      <p class="muted small">The Arccos web dashboard is usually easiest for copying text; in the phone app you can type the numbers in instead. Section names can differ slightly between versions. Copy any of these, in any order, and paste them all in one go:</p>
+      <ol>${ARCCOS_GUIDE.map(([t, d]) => `<li><b>${esc(t)}:</b> ${esc(d)}</li>`).join('')}</ol>
+      <p class="muted small">Simple lines also work, e.g. <code>Putting -0.8</code>, <code>Fairways hit 52%</code>, <code>7i 154</code>.</p>
+    </details>
+    <textarea id="arcText" rows="7" placeholder="Handicap 8.4&#10;Driving -1.2&#10;Approach -0.6&#10;Short game 0.3&#10;Putting -0.4&#10;Fairways hit 48%&#10;Missed right 38%&#10;Driver 252&#10;7i 154"></textarea>
+    <div class="row"><button class="btn primary" id="arcRead">Read Arccos data</button></div>
+    <div id="arcOut"></div>
   </section>
+  ${C.stats.replace('<section class="card">', '<section class="card">')}
+  <div id="clubsCard">${C.clubs}</div>
+  ${C.picker}
+
+  <details class="card fold" id="pract"><summary><div><h3>Add practice shots by hand</h3><span class="muted">RangeX share links, launch-monitor CSV (the data-repo sync usually does this for you)</span></div></summary>
+    <details><summary>What to paste</summary>
+      <p class="muted small"><b>RangeX:</b> open a shot's share link, select all the text on the page, copy, and paste it here, then Save shots. Enter the club first: the shot page doesn't say which club it was. Shots saved on the same day go into one session, and a shot saved twice is skipped, so you can add them one at a time. A shot file Claude made for you (CSV) loads with the file button below.</p><p class="muted small">From any other launch monitor or range app (TrackMan, Garmin, Rapsodo, Toptracer and others), export the session's shot list as CSV or copy the shot table, including the header row. One row per shot.</p>
+      <ul>
+        <li><b>Needed:</b> Club and Carry (or Total).</li>
+        <li><b>Very useful:</b> Offline/side (dispersion), Club path and Face angle (confirms or rules out an over-the-top move), Ball speed and Club speed (strike quality via smash factor), Attack angle.</li>
+        <li>Left/right can be signed numbers or values like <code>12 L</code> / <code>8 R</code>.</li>
+      </ul>
+    </details>
+    <div class="opts"><label class="f">Session name<input id="rgName" placeholder="Range, Tuesday"></label><label class="f">Club (if the data doesn't say)<input id="rgClub" placeholder="7i"></label><label class="f">Or load a CSV file<input id="rgFile" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"></label></div>
+    <textarea id="rgText" rows="7" placeholder="Club, Carry, Total, Offline, Ball Speed, Club Speed, Club Path, Face Angle&#10;7i, 152, 160, 5 R, 112, 84, -3.1, -0.5&#10;7i, 148, 155, 12 R, 110, 84, -4.0, 1.0"></textarea>
+    <div class="row"><button class="btn primary" id="rgRead">Read practice data</button></div>
+    <div id="rgOut"></div>
+  </details>
+
 
   <section class="card"><h2>Your practice sessions</h2>
     ${rangeSessions.length ? `<div class="list">${rangeSessions.slice().reverse().map(r => `<div class="sess" style="display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)"><span><b>${esc(r.name)}</b><br><span class="muted small">${fmtDate(r.date)} · ${r.shots.length} shots · ${esc([...new Set(r.shots.map(s => s.club))].join(', '))}</span></span><button class="btn small danger" data-del="${esc(r.id)}">Delete</button></div>`).join('')}</div>
@@ -1351,7 +1494,21 @@ function renderData() {
       <div class="row" style="margin-top:10px"><button class="btn small" id="fillClubs">Fill missing club distances from practice</button></div>` : ''}
       ${ins.notes.length ? `<h3 style="margin-top:14px">What your practice data says</h3><ul>${ins.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`
       : '<p class="muted">No practice sessions imported yet.</p>'}
-  </section>`;
+  </section>
+  ${C.backup}
+  <section class="card" id="help"><h2>Something wrong?</h2><p class="muted small">If an analysis went wrong, copy the details and paste them to Claude.${syncCfg?.token ? ` Send diagnostics writes one file, ${esc(repoSync.DIAG_PATH)}, to your data repo instead: your last analysis video by video, recent reports with key frames, and settings. Never your tokens. It needs the token's Contents permission set to "Read and write".` : ''}</p>
+    <div class="row"><button class="btn small" id="diagCopy2">Copy details for Claude</button>${syncCfg?.token ? '<button class="btn small" id="diagSend2">Send diagnostics to Claude</button>' : ''}</div><p class="small" id="diagOut2"></p></section>
+  <p class="muted small" style="text-align:center"><a href="#quiz">Course-management quiz</a> · <a href="#faults">Fault library</a></p>`;
+  wireCourse();
+  view.querySelectorAll('[data-jump]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); document.getElementById(a.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
+  $('#s-units').value = metres() ? 'm' : 'yd'; $('#s-hand').value = settings.handed; $('#s-q').value = settings.quality; $('#s-save').checked = settings.saveVideo;
+  ['#s-units', '#s-hand', '#s-q', '#s-save'].forEach(k => $(k).addEventListener('change', () => {
+    Object.assign(settings, { units: $('#s-units').value, handed: $('#s-hand').value, quality: $('#s-q').value, saveVideo: $('#s-save').checked }); saveKV('settings', settings); warmHeavy(); toast('Saved');
+  }));
+  $('#diagCopy2').addEventListener('click', async () => {
+    const t = await diagText();
+    try { await navigator.clipboard.writeText(t); toast('Copied. Paste it to Claude.'); } catch { $('#diagOut2').textContent = t; toast('Select the text below and copy it.'); }
+  });
 
   $('#arcRead').addEventListener('click', () => {
     const r = parseArccos($('#arcText').value);
@@ -1481,7 +1638,7 @@ async function renderQuiz() {
   <section class="card"><h3>Start a round</h3>
     <div class="opts"><label class="f">Topic<select id="qcat"><option value="all">Mixed (recommended)</option>${cats.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
     <label class="f">Questions<select id="qn"><option>5</option><option selected>8</option><option>12</option></select></label></div>
-    <p class="muted small">${ownClubs ? 'Club questions use your own carry distances from the Course tab.' : 'Club questions use sample distances until you add yours on the Course tab.'}</p>
+    <p class="muted small">${ownClubs ? 'Club questions use your own carry distances from the Course tab.' : 'Club questions use sample distances until you add yours in Data &amp; settings (the gear at the top).'}</p>
     <button class="btn primary" id="qgo">Start</button></section>
   <section class="card"><h3>By topic</h3><div class="scroll"><table><thead><tr><th>Topic</th><th>Answered</th><th>Correct</th></tr></thead><tbody>
     ${cats.map(([k, v]) => { const b = prog.byCat[k] || { a: 0, c: 0 }; return `<tr><td>${esc(v)}</td><td class="num">${b.a}</td><td class="num">${pct(b.c, b.a)} ${b.a >= 3 && b.c / b.a < 0.6 ? '<span class="tag warn">Study</span>' : ''}</td></tr>`; }).join('')}

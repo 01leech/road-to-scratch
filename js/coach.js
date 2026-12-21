@@ -629,15 +629,15 @@ export function practicePlan(prios, stats = {}, sessions = 3) {
       const range = primary.lib.drills.filter(x => !isHome(x));
       const list = range.length ? range : primary.lib.drills;
       const a = list[d % list.length], b = list.length > 1 ? list[(d + 1) % list.length] : null;
-      blocks.push({ mins: 10, text: `Warm-up (wedge to 7-iron, 15 balls), then ${a.name} (${stage}): ${a.reps}` });
-      if (b) blocks.push({ mins: shortShare >= 0.5 ? 10 : 15, text: `${b.name} (${stage}): ${b.reps}` });
+      blocks.push({ mins: 10, text: `Warm-up (wedge to 7-iron, 15 balls), then ${a.name} (${stage}): ${a.reps}`, title: a.name, how: a.how, check: primary.lib.verify });
+      if (b) blocks.push({ mins: shortShare >= 0.5 ? 10 : 15, text: `${b.name} (${stage}): ${b.reps}`, title: b.name, how: b.how, check: primary.lib.verify });
     } else {
       blocks.push({ mins: 10, text: 'Warm-up: 15 balls wedge to 7-iron, full routine on every fifth ball' });
     }
     if (secondary && shortShare < 0.5) {
       const list = secondary.lib.drills.filter(x => !isHome(x));
       const dr = (list.length ? list : secondary.lib.drills)[d % (list.length || secondary.lib.drills.length)];
-      blocks.push({ mins: 10, text: `Secondary, ${secondary.lib.name}: ${dr.name}: ${dr.reps}` });
+      blocks.push({ mins: 10, text: `Secondary, ${secondary.lib.name}: ${dr.name}: ${dr.reps}`, title: dr.name, how: dr.how, check: secondary.lib.verify });
     }
     if (doPutt && doChip && greensMins < 20) {
       // too little time to do both well: alternate putting and chipping days, one proper block each
@@ -703,3 +703,35 @@ export const METRIC_INFO = {
   hip_turn_est: { label: 'Hip turn (est.)', unit: '°' },
   x_factor_est: { label: 'X-factor (est.)', unit: '°' },
 };
+
+// Plain-language titles for the report's "Do this now" card (the technical name stays as a subtitle).
+export const PLAIN = {
+  early_extension: 'You stand up through impact', posture_loss_backswing: 'You stand up in the backswing',
+  over_the_top: 'Your hands come over the top', stuck_inside: 'The club gets stuck behind you',
+  tempo_quick: 'Your backswing is rushed', tempo_slow: 'Your backswing is slow for your downswing',
+  tempo_inconsistent: 'Your timing changes from swing to swing', setup_upright: 'You stand too tall at address',
+  setup_hunched: 'You bend over too much at address', head_dip: 'Your head drops into impact',
+  head_rise: 'Your head lifts before impact', head_toward_ball: 'Your head moves toward the ball',
+  trail_knee_straightens: 'Your trail knee straightens going back', hip_sway: 'Your hips slide away going back',
+  head_sway: 'Your head drifts away going back', reverse_pivot: 'Your weight goes the wrong way',
+  hanging_back: 'You stay on your back foot', hip_slide: 'Your hips slide instead of turning',
+  finish_on_back_foot: 'You finish on your back foot', lead_arm_collapse: 'Your lead arm folds at the top',
+  reverse_tilt_impact: 'You lean toward the target at impact', limited_turn: 'Your shoulder turn is short',
+};
+// The one measure that shows each fault (for the gauge on the report and the trend on Progress).
+export const KEY_METRIC = {
+  early_extension: 'spine_loss_impact', posture_loss_backswing: 'spine_loss_top', over_the_top: 'path_offset', stuck_inside: 'path_offset',
+  tempo_quick: 'tempo', tempo_slow: 'tempo', setup_upright: 'spine_address', setup_hunched: 'spine_address',
+  head_dip: 'head_down_impact', head_rise: 'head_down_impact', head_toward_ball: 'head_to_ball_impact', trail_knee_straightens: 'trail_knee_straighten',
+  hip_sway: 'hip_sway_top', head_sway: 'head_sway_top', reverse_pivot: 'spine_tilt_top', hanging_back: 'hip_slide_impact', hip_slide: 'hip_slide_impact',
+  finish_on_back_foot: 'finish_weight_lead', lead_arm_collapse: 'lead_arm_top', reverse_tilt_impact: 'spine_tilt_impact', limited_turn: 'shoulder_turn_est',
+};
+// A measure in words people use: degrees stay degrees; torso lengths become an estimated distance (a torso is about 50 cm).
+export function plainValue(k, v) {
+  const info = METRIC_INFO[k] || {};
+  if (!Number.isFinite(v)) return '–';
+  if (info.pct) return Math.round(v * 100) + '%';
+  if (info.unit === ' TL') return `about ${Math.round(Math.abs(v) * 50)} cm`;
+  if (info.unit === ':1') return v.toFixed(1) + ':1';
+  return Math.round(v) + (info.unit || '');
+}

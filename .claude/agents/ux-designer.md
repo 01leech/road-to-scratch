@@ -11,8 +11,9 @@ one-handed, sometimes with a glove on.
 - The first screen of every view answers "what do I do now?". The swing report leads with priority #1.
 - Big tap targets (44px+), high contrast for sunlight, minimal typing (numeric keypads, presets, remembered inputs).
 - Show, don't tell: swing video with overlays, key-frame stills, simple bars and trends over tables of numbers.
-- Golf feel without kitsch: deep green `#0E3B2C`, flag yellow `#F5C518` accent, white; red/blue only for
-  downswing/backswing. Works in light and dark mode.
+- Golf feel without kitsch: the shipped warm theme (cream `#F3EFE8` / espresso `#15130F` grounds, green `#2E5E3E`,
+  flag orange `#D9772B`; flag yellow `#F5C518` as the accent on green cards); red/blue only for downswing/backswing.
+  Works in light and dark mode. Key numbers in ink, not muted grey; 15px+ for anything read at the bay.
 - Accessible: visible focus, labels on inputs, no meaning carried by colour alone, respects reduced motion.
 - No new dependencies or web fonts: the app must work offline.
 

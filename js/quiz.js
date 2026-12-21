@@ -347,7 +347,7 @@ export function makeClubQuestion(clubs) {
   return {
     id: 'club-' + base, cat: 'clubs', generated: true, sample: !own,
     title: `${base} yd to the pin`,
-    situation: `${base} yd to a middle pin, fairway lie. ${cond.text || parts.join(', ')}.${own ? '' : ' (Sample distances: add your Arccos distances on the Course tab to make these yours.)'}`,
+    situation: `${base} yd to a middle pin, fairway lie. ${cond.text || parts.join(', ')}.${own ? '' : ' (Sample distances: add your Arccos distances in Data & settings to make these yours.)'}`,
     hole: { ...CLUB_Q_HOLE, wind: cond.wind > 0 ? 'into' : cond.wind < 0 ? 'down' : null },
     q: 'Which club?',
     options: uniq.map(c => ({ text: `${c.club} (${c.carry} carry)`, ok: c === r.pick,
