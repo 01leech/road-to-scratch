@@ -1,9 +1,9 @@
 // Animated swing diagrams: "yours vs the fix" for each fault, and each drill acted out with its props.
 // A jointed 3D golfer seen down the line (DTL: from behind, facing right toward the ball) or face on
-// (FO: facing the camera, target to the right), projected and shaded in SVG. No assets; one shared animation loop that only
-// runs for diagrams on screen. Right-handed figure (the diagrams are teaching pictures, not your video).
+// (FO: facing the camera, target to the right). The golfer is a real body mesh drawn with WebGL (human3d.js); a simple
+// SVG figure stands in when that can't run. One shared animation loop that only runs for diagrams on screen. Right-handed figure (the diagrams are teaching pictures, not your video).
 
-import { renderer as glRenderer, fitRect } from './human3d.js';
+import { loadBody, renderer as glRenderer, fitRect, track } from './human3d.js';
 const NS = 'http://www.w3.org/2000/svg';
 const D2R = Math.PI / 180;
 const ease = s => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, s)))) / 2;
@@ -20,14 +20,14 @@ function timeline(o) {
   const seg = [];
   const add = (dur, at, extra = {}) => seg.push({ dur, at, ...extra });
   const back = (from = 0, to = 1, dur = backT) => add(dur * (to - from), s => ({ ph: 'back', b: lerp(from, to, s), th: TH * ease(lerp(from, to, s)) }));
-  const down = (dur = downT, to = 1) => add(dur * to, s => { const d = s * to; return { ph: 'down', d, th: TH * Math.cos(Math.PI * d / 2) }; });
+  const down = (dur = downT, from = 0) => add(dur * (1 - from), s => { const d = lerp(from, 1, s); return { ph: 'down', d, th: TH * Math.cos(Math.PI * d / 2) }; });
   const follow = (dur = downT * 1.4) => add(dur, s => ({ ph: 'follow', f: s, th: -FT * Math.sin(Math.PI * s / 2) }));
   const hold = (dur, st) => add(dur, () => st());
   const address = () => ({ ph: 'address', th: 0 });
   const top = () => ({ ph: 'top', b: 1, th: TH });
   const fin = () => ({ ph: 'finish', f: 1, th: -FT });
   const m = o.motion || 'swing';
-  hold(0.7, address);
+  hold(0.7, m === 'spine' ? () => ({ ph: 'hinge', hinge: 0, th: 0 }) : address);
   if (m === 'spine') { // hinge from standing with a club down the spine
     add(1.6, s => ({ ph: 'hinge', hinge: ease(s), th: 0 })); add(1.2, () => ({ ph: 'hinge', hinge: 1, th: 0 }));
     add(1.2, s => ({ ph: 'hinge', hinge: 1 - ease(s), th: 0 })); return seg;
@@ -39,11 +39,11 @@ function timeline(o) {
   back();
   if (m === 'pause' || m === 'squat' || m === 'pump' || m === 'trailDown') hold(m === 'pause' ? 1.3 : 0.5, top);
   if (m === 'squat') { add(0.8, s => ({ ph: 'top', b: 1, th: TH, squat: ease(s) })); hold(0.3, () => ({ ph: 'top', b: 1, th: TH, squat: 1 })); }
-  if (m === 'trailDown') add(1.4, s => ({ ph: 'down', d: 0.6 * s, th: TH * Math.cos(Math.PI * 0.6 * s / 2), squat: 0 }));
+  if (m === 'trailDown') add(1.4, s => ({ ph: 'down', d: 0.6 * s, th: TH * Math.cos(Math.PI * 0.6 * s / 2) }));
   if (m === 'pump') for (let k = 0; k < 2; k++) { add(0.7, s => ({ ph: 'down', d: 0.45 * ease(s), th: TH * Math.cos(Math.PI * 0.45 * ease(s) / 2) })); add(0.7, s => ({ ph: 'down', d: 0.45 * (1 - ease(s)), th: TH * Math.cos(Math.PI * 0.45 * (1 - ease(s)) / 2) })); }
   if (m === 'turn') { hold(0.8, top); add(backT, s => ({ ph: 'back', b: 1 - ease(s), th: TH * (1 - ease(s)) })); return seg; }
   if (m === 'leadPump') for (let k = 0; k < 2; k++) add(0.9, s => ({ ph: 'top', b: 1, th: TH, pump: bump(s) }));
-  down(); follow();
+  down(downT, m === 'trailDown' ? 0.6 : 0); follow(); // the slow rehearsal carries on from where it got to
   if (m === 'step') add(0.9, s => ({ ph: 'finish', f: 1, th: -FT, step: ease(s) }));
   hold(m === 'hold' ? 2.4 : 0.9, m === 'step' ? () => ({ ...fin(), step: 1 }) : fin);
   add(1.0, s => ({ ph: 'return', f: 1 - s, th: -FT * (1 - ease(s)), step: m === 'step' ? 1 - ease(s) : 0 }));
@@ -100,29 +100,31 @@ function body3(st, P = {}, o = {}) {
   const squat = (st.squat || 0) + (st.pump || 0) * 0.6, step = st.step || 0;
   // ---- rotations (degrees): pelvis leads the chest down, both face the target at the finish
   let pelvis, chest;
-  if (back) { pelvis = 45 * ease(qB); chest = 92 * ease(qB); }
-  else if (ph === 'down') { const tp = 45 * ease(topQ), tc = 92 * ease(topQ); pelvis = lerp(tp, -38, ease(Math.min(1, d * 1.35))); chest = lerp(tc, -22, ease(d)); }
-  else if (ph === 'return') { pelvis = -88 * ease(f); chest = -100 * ease(f); } // finish back to address
-  else if (after) { pelvis = lerp(-38, -88, ease(f)); chest = lerp(-22, -100, ease(f)); }
+  if (back) { pelvis = 50 * ease(qB); chest = 88 * ease(Math.min(1, qB * 1.12)); }
+  else if (ph === 'down') { const tp = 50 * ease(topQ), tc = 88 * ease(topQ); pelvis = lerp(tp, -40, ease(Math.min(1, d * 1.25))); chest = lerp(tc, -24, ease(d ** 1.5)); }
+  else if (ph === 'return') { { const q = x => { x = Math.min(1, x); return x * x * (3 - 2 * x); }; pelvis = -90 * q(f * 1.2); chest = -118 * q(f * 1.3); } } // finish back to address
+  else if (after) { { const q = x => 1 - (1 - Math.min(1, x)) ** 2; pelvis = lerp(-40, -90, q(f * 1.25)); chest = lerp(-24, -118, q(f * 1.05)); } }
   else { pelvis = 0; chest = 0; }
   // ---- posture
-  let bend = 34 - (P.upright || 0) * 15 + (P.hunched || 0) * 8, side = 6;
+  let bend = 34 - (P.upright || 0) * 15 + (P.hunched || 0) * 8, side = 7;
   if (ph === 'hinge') bend = 34 * st.hinge;
   bend -= (P.postureLoss || 0) * 15 * inBack;
   bend -= (P.ee || 0) * 18 * dImp;
   bend += (P.headDip || 0) * 9 * dImp * (1 - f * 0.7);
   bend -= (P.headRise || 0) * 12 * dImp;
   bend += (P.headToward || 0) * 6 * dImp;
+  bend += 3 * dImp;
   if (f > 0) bend = lerp(bend, 8 + (P.ee || 0) * 4, ease(f));
-  side += -4 * inBack * (back ? 1 : 0) + (ph === 'down' ? 16 * ease(d) : ph === 'return' ? -6 * ease(f) : after ? 16 * (1 - ease(f)) - 6 * ease(f) : 0);
+  side += -7 * inBack + (ph === 'down' ? 8 * ease(d) : ph === 'return' ? -6 * ease(f) : after ? 8 * (1 - ease(f)) - 6 * ease(f) : 0);
   side -= (P.reversePivot || 0) * 22 * inBack;
   if (P.hangBack) side += 10 * P.hangBack * dImp * (1 - f);
   if (P.hipSlide) side += 8 * P.hipSlide * dImp * (1 - f);
   if (P.finishBack) side += 22 * P.finishBack * f;
   side -= (P.reverseTilt || 0) * 22 * dImp * (1 - f);
   // ---- pelvis position
-  const pel = [0, 0.9 - squat * 0.07, -0.13];
-  pel[0] += -0.02 * inBack * (back ? 1 : 0) + 0.09 * dImp + 0.05 * f;
+  const pel = [0, 0.9 - squat * 0.07 + 0.022 * dImp * (1 - f), -0.13 + 0.03 * dImp];
+  pel[1] -= 0.03 * inBack * (1 - (P.knee || 0)); // the trail knee keeps its flex as the hips turn
+  pel[0] += -0.005 * inBack * (back ? 1 : 0) + 0.08 * dImp + 0.06 * f;
   pel[0] -= (P.sway || 0) * 0.2 * inBack;
   if (P.hangBack) pel[0] = lerp(pel[0], -0.02, P.hangBack * dImp);
   if (P.hipSlide) pel[0] += 0.17 * P.hipSlide * dImp;
@@ -135,8 +137,9 @@ function body3(st, P = {}, o = {}) {
   // ---- spine and shoulders
   const b = bend * D2R, s = side * D2R;
   const spineDir = V.norm([-Math.sin(s) * Math.cos(b), Math.cos(s) * Math.cos(b), Math.sin(b)]);
-  const latC = rot([1, 0, 0], spineDir, chest * D2R);
-  const latP = rot([1, 0, 0], [0, 1, 0], pelvis * D2R);
+  const lat0 = V.norm(V.sub([1, 0, 0], V.mul(spineDir, spineDir[0]))), latC = rot(lat0, spineDir, (chest - 6 * Math.max(0, 1 - Math.abs(chest) / 60) * (1 - dImp)) * D2R); // the shoulders tilt with the spine
+  const tiltP = 0.2 * dImp - 0.3 * (P.knee || 0) * inBack; // trail knee straightening pushes that hip up
+  const latP = rot([Math.cos(tiltP), Math.sin(tiltP) * (1 - 0.6 * f), 0], [0, 1, 0], pelvis * D2R); // the lead hip rises as that leg straightens
   const shC = V.add(V.add(pel, V.mul(spineDir, SEG.spine)), [-(P.sway || 0) * 0.06 * inBack - (P.headSway || 0) * 0.14 * inBack, 0, 0]);
   const shL = V.add(shC, V.mul(latC, 0.19)), shR = V.add(shC, V.mul(latC, -0.19));
   const hipL = V.add(pel, V.mul(latP, 0.11)), hipR = V.add(pel, V.mul(latP, -0.11));
@@ -183,7 +186,7 @@ function body3(st, P = {}, o = {}) {
   // ---- legs
   const fw = o.feet === 'together' ? 0.07 : 0.2;
   let ankL = [fw, 0.08, 0], ankR = [-fw, 0.08, 0];
-  const trailUp = f * (P.finishBack ? 1 - P.finishBack : 1);
+  const trailUp = Math.max(f * (P.finishBack ? 1 - P.finishBack : 1), 0.27 * dImp * (ph === 'down' ? dImp : ph === 'return' ? 0 : 1));
   ankR = [ankR[0] + 0.1 * trailUp + step * 0.45, 0.08 + 0.13 * trailUp * (1 - step), 0.03 * trailUp];
   if (o.heelLift) ankL = [ankL[0] - 0.02 * inBack, 0.08 + 0.05 * inBack, 0];
   const poleK = [0, 0, 1];
@@ -217,17 +220,48 @@ const camera = view => makeCam(CAM[view].eye, CAM[view].at, CAM[view].origin);
 const CAMS = { dtl: camera('dtl'), fo: camera('fo') };
 
 // 2D joints in diagram space for guides, props and the hand trail (same names as before)
-function pose(view, st, P = {}, o = {}) {
-  const B = body3(st, P, o), cam = CAMS[view], p2 = v => { const q = cam.proj(v); return [q[0], q[1]]; };
+function pose(view, st, P = {}, o = {}, G = null) { // G: the fitted golfer (golferFor)
+  const B = G ? G.fit(st) : body3(st, P, o), cam = CAMS[view], p2 = v => { const q = cam.proj(v); return [q[0], q[1]]; };
   const J = { B, cam, fo: view === 'fo' };
   J.hip = p2(B.pel); J.sh = p2(B.shC); J.head = p2(B.head); J.hand = p2(B.hand);
   J.hipL = p2(B.hipL); J.hipR = p2(B.hipR);
-  J.head2 = st.ph === 'hinge' || o.arms === 'chest' ? null : p2(B.clubHead);
+  J.head2 = !B.clubHead || o.noClub || st.ph === 'hinge' || o.arms === 'chest' ? null : p2(B.clubHead);
   J.spine = Math.atan2(J.sh[0] - J.hip[0], J.hip[1] - J.sh[1]) / D2R;
-  J.ball = p2(BALL3);
+  J.ball = p2(G ? G.ball : BALL3);
   return J;
 }
 const BALL3 = (() => { const B = body3({ ph: 'address', th: 0 }); return [B.clubHead[0], 0.021, B.clubHead[2]]; })();
+
+// ---------------- the mesh golfer's motion ----------------
+// body3's joints plus what the mesh needs: hands that are off the club, a club held across the chest or down the back.
+function meshJoints(st, P, o) {
+  const B = Object.assign(body3(st, P, o), { b: st.b, d: st.d, f: st.f });
+  const at = (from, l, u, f) => V.add(V.add(V.add(from, V.mul(B.latC, l)), V.mul(B.spineDir, u)), V.mul(B.fwdC, f));
+  if (P.leadArm) B.leadBent = true;
+  if (o.split) B.split = 0.17;
+  if (o.leadArmOnly) B.free = { R: { at: V.add(B.hipR, [-0.02, -0.06, 0.13]), elbow: [-0.8, 0.1, -0.6] } }; // trail hand rests on the thigh
+  if (o.arms === 'chest') { // club held across the chest, arms crossed
+    B.clubHead = null; B.free = { L: { at: at(B.shC, -0.1, -0.1, 0.2), elbow: [0.5, -1, 0.3] }, R: { at: at(B.shC, 0.1, -0.13, 0.24), elbow: [-0.5, -1, 0.3] } };
+    B.stick = [at(B.shC, 0.5, -0.07, 0.2), at(B.shC, -0.5, -0.07, 0.2)];
+  }
+  if (o.motion === 'spine') { // club held along the back: one hand behind the neck, one behind the waist
+    B.clubHead = null; B.free = { R: { at: at(B.neck, -0.07, 0.02, -0.15), elbow: [-1, 0.6, 0.1] }, L: { at: at(B.pel, 0.1, 0.1, -0.2), elbow: [1, -0.2, -0.5] } };
+    B.stick = [at(B.neck, 0, 0.24, -0.13), at(B.pel, 0, -0.12, -0.17)];
+  }
+  return B;
+}
+const fitted = new Map();
+// The golfer for one motion, arms and club solved to the mesh. Cached: most faults share the same "fix" swing.
+function golferFor(body, P, o, seg) {
+  const key = JSON.stringify([P, o.top, o.finish, o.motion, o.arms, o.leadArmOnly, o.split, o.feet, o.heelLift, !!o.static]);
+  if (!fitted.has(key)) {
+    const states = []; for (const s of seg) for (let i = 0; i <= 30; i++) states.push(s.at(i / 30));
+    const make = st => meshJoints(st, P, o);
+    fitted.set(key, make({ ph: 'address', th: 0, hinge: 0 }).clubHead ? track(body, make, o.static ? [] : states)
+      : { ball: golferFor(body, {}, { static: true }, []).ball, fit: st => { const B = make(st); B.ball = [0.02, 0.021, 0.63]; return B; } }); // no swing to solve: the hands are placed directly
+  }
+  return fitted.get(key);
+}
 
 // ---------------- drawing ----------------
 function el(tag, attrs = {}, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
@@ -263,6 +297,8 @@ function makeFigure(g, color, opts) {
 }
 
 function drawFigure(F, J, o, P) {
+  if (o.trail) { F.pts.push(J.hand.map(Math.round).join(',')); if (F.pts.length > 70) F.pts.shift(); set(F.trail, { points: F.pts.join(' ') }); }
+  if (F.hidden) return; // the mesh golfer is drawn instead
   const B = J.B, cam = J.cam, pr = {};
   for (const k of ['pel', 'shC', 'shL', 'shR', 'hipL', 'hipR', 'neck', 'head', 'hand', 'trailHand', 'clubHead', 'elL', 'elR', 'kneeL', 'kneeR', 'ankL', 'ankR', 'toeL', 'toeR']) pr[k] = cam.proj(B[k]);
   const zs = Object.values(pr).map(p => p[2]), zMin = Math.min(...zs), zMax = Math.max(...zs), zr = Math.max(0.3, zMax - zMin);
@@ -291,7 +327,7 @@ function drawFigure(F, J, o, P) {
   { // club: shaft plus a short, thicker head
     const c = F.parts.club;
     if (J.head2) {
-      if (!F.hidden) c.g.style.display = '';
+      c.g.style.display = '';
       const h = pr.hand, e = pr.clubHead, z = (h[2] + e[2]) / 2;
       L(c.main, h, e); set(c.main, { 'stroke-width': (0.014 * cam.scale(z) + 1).toFixed(1) });
       const toe = cam.proj(V.add(B.clubHead, V.mul(V.norm(V.cross(B.club, [0, 1, 0.0001])), -0.07)));
@@ -310,26 +346,12 @@ function drawFigure(F, J, o, P) {
   const sp = cam.proj([B.pel[0], 0, B.pel[2] + 0.1]);
   set(F.shadow, { cx: sp[0], cy: Math.min(752, sp[1]) + 2, rx: (0.42 * cam.scale(sp[2])).toFixed(1), ry: J.fo ? 9 : 14 });
   if (o.split && J.head2) { const q = [lerp(J.hand[0], J.head2[0], 0.12), lerp(J.hand[1], J.head2[1], 0.12)]; set(F.splitHand, { cx: q[0], cy: q[1], r: 9, opacity: 1 }); }
-  if (o.trail) { F.pts.push(J.hand.map(Math.round).join(',')); if (F.pts.length > 70) F.pts.shift(); set(F.trail, { points: F.pts.join(' ') }); }
 }
-
-// The shaded 3D mannequin, for joints that come from elsewhere (the replay's 3D view of your own swing).
-// B: joints in metres (same names as body3), cam: makeCam/orbitCam. Returns { draw(B, cam), g }.
-export function createMannequin(parent, color = C.fix, { clubDash = false } = {}) {
-  const g = el('g', {}, parent), F = makeFigure(g, color, {});
-  if (clubDash) F.parts.club.main.setAttribute('stroke-dasharray', '9 6');
-  return { g, draw(B, cam) {
-    const p2 = v => { const q = cam.proj(v); return [q[0], q[1]]; };
-    drawFigure(F, { B, cam, fo: false, hand: p2(B.hand), head2: p2(B.clubHead) }, {}, {});
-  } };
-}
-export { el as svgEl };
-export { glRenderer, fitRect };
 
 // The smooth GPU golfer (human3d.js) under the SVG: the SVG keeps the guides, props, ball, labels and trail.
 // Returns null when WebGL2 isn't there; the SVG figure is used then.
-function glLayer(stage, svg, vbFull) {
-  const R = glRenderer(); if (!R) return null;
+function glLayer(stage, svg, vbFull, body) {
+  const R = body && glRenderer(body); if (!R) return null;
   const c = document.createElement('canvas'); c.className = 'anim-gl'; stage.insertBefore(c, svg);
   const g2 = c.getContext('2d');
   return {
@@ -345,7 +367,7 @@ function glLayer(stage, svg, vbFull) {
     },
   };
 }
-function hideSvgBody(F) { for (const k in F.parts) if (k !== 'chestClub') F.parts[k].g.style.display = 'none'; F.shadow.style.display = 'none'; F.hidden = true; }
+function hideSvgBody(F) { for (const k in F.parts) F.parts[k].g.style.display = 'none'; F.shadow.style.display = 'none'; F.hidden = true; }
 
 // guides: drawn once from the address pose of the fixed swing
 function drawGuides(g, view, kind, A, T) {
@@ -365,21 +387,21 @@ function drawGuides(g, view, kind, A, T) {
 
 function drawProps(g, view, props = [], A) {
   const P = { stroke: C.prop, 'stroke-width': 6, fill: 'none', 'stroke-linecap': 'round' };
-  const ball = A.ball;
+  const ball = A.ball, gy = view === 'fo' ? ball[1] + 8 : 752; // the ground at the ball (nearer the camera from face on)
   for (const p of props) {
     switch (p) {
       case 'wall': el('rect', { x: A.hip[0] - 62, y: 280, width: 26, height: 480, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); break;
       case 'chair': el('path', { d: `M${A.hip[0] - 40},${A.hip[1] - 70} L${A.hip[0] - 40},740 M${A.hip[0] - 40},610 L${A.hip[0] - 110},610 L${A.hip[0] - 110},740`, ...P }, g); break;
       case 'headWall': { const x = A.head[0] + 34; el('rect', { x, y: 180, width: 24, height: 300, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); el('rect', { x: x - 10, y: A.head[1] - 18, width: 10, height: 36, rx: 4, fill: '#E2E8F0' }, g); break; }
-      case 'wallToes': el('rect', { x: 372, y: 250, width: 22, height: 510, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); break;
+      case 'wallToes': el('rect', { x: A.head[0] + 44, y: 180, width: 22, height: 580, fill: '#B8AD9B', stroke: '#9C917F', 'stroke-width': 2 }, g); break;
       case 'stickTrail': el('line', { x1: A.hipR[0] - 34, y1: 360, x2: A.hipR[0] - 34, y2: 760, ...P, stroke: '#D9A21B' }, g); break;
       case 'stickLead': el('line', { x1: A.hipL[0] + 34, y1: 360, x2: A.hipL[0] + 34, y2: 760, ...P, stroke: '#D9A21B' }, g); break;
       case 'gateOut': el('rect', { x: ball[0] + 28, y: 722, width: 34, height: 22, rx: 9, fill: '#DC2626' }, g); break;
       case 'gateIn': el('rect', { x: ball[0] - 66, y: 726, width: 32, height: 20, rx: 8, fill: '#DC2626' }, g); break;
       case 'heelGate': el('circle', { cx: ball[0] - 34, cy: 744, r: 9, fill: '#fff', stroke: '#DC2626', 'stroke-width': 3 }, g); break;
-      case 'towel': el('rect', { x: ball[0] - 80, y: 738, width: 44, height: 10, rx: 3, fill: '#FFFFFF', stroke: '#B9AE9C' }, g); break;
-      case 'teeFwd': el('path', { d: `M${ball[0] + 60},748 l0,-12 m-6,0 l12,0`, stroke: '#D9A21B', 'stroke-width': 4 }, g); break;
-      case 'lowLine': el('line', { x1: ball[0], y1: 752, x2: ball[0], y2: 736, stroke: '#D9A21B', 'stroke-width': 4 }, g); el('rect', { x: ball[0] + 2, y: 746, width: 44, height: 6, rx: 3, fill: '#7C5A2B', opacity: 0.8 }, g); break;
+      case 'towel': el('rect', { x: ball[0] - 80, y: gy - 14, width: 44, height: 10, rx: 3, fill: '#FFFFFF', stroke: '#B9AE9C' }, g); break;
+      case 'teeFwd': el('path', { d: `M${ball[0] + 60},${gy - 4} l0,-12 m-6,0 l12,0`, stroke: '#D9A21B', 'stroke-width': 4 }, g); break;
+      case 'lowLine': el('line', { x1: ball[0], y1: gy, x2: ball[0], y2: gy - 16, stroke: '#D9A21B', 'stroke-width': 4 }, g); el('rect', { x: ball[0] + 2, y: gy - 6, width: 44, height: 6, rx: 3, fill: '#7C5A2B', opacity: 0.8 }, g); break;
       case 'ballFoot': el('circle', { cx: view === 'fo' ? 314 : 284, cy: 736, r: 8, fill: '#fff' }, g); break;
       case 'board': el('rect', { x: 296, y: 740, width: 60, height: 8, rx: 2, fill: '#A16207' }, g); break;
       case 'spineClub': break; // drawn per frame
@@ -419,7 +441,7 @@ const FAULT_ANIM = {
 const DRILL_ANIM = {
   'Chair / wall tush drill': { view: 'dtl', props: ['chair'], guides: ['wallBehind'] },
   'Lead-heel squat start': { view: 'fo', motion: 'squat' },
-  'Wall-at-the-toes check': { view: 'dtl', props: ['wallToes'], motion: 'trailDown' },
+  'Wall-at-the-toes check': { view: 'dtl', props: ['wallToes'], motion: 'trailDown', noClub: true },
   'Club across the chest turns': { view: 'dtl', motion: 'turn', arms: 'chest', guides: ['wallBehind'] },
   'Head-on-the-wall turns': { view: 'dtl', motion: 'turn', props: ['headWall'] },
   'Three-quarter ball striking': { view: 'dtl', top: 110, motion: 'pause' },
@@ -461,7 +483,7 @@ export const hasFaultAnim = id => !!FAULT_ANIM[id];
 export const hasDrillAnim = name => !!DRILL_ANIM[name];
 
 // ---------------- players ----------------
-const VB = { dtl: [195, 150, 390, 625], fo: [205, 150, 410, 625] };
+const VB = { dtl: [155, 125, 420, 660], fo: [170, 130, 460, 715] };
 const players = new Set();
 let raf = 0;
 const io = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(es => { for (const e of es) if (e.target.__anim) e.target.__anim.visible = e.isIntersecting; tick(); }) : null;
@@ -490,36 +512,36 @@ function player(root, build) {
   sync(); p.render(p.stillT ?? 0, true); tick();
 }
 
-function buildScene(svg, view, ox, spec, P, color, label) {
+function buildScene(svg, view, ox, spec, P, color, label, G) {
   const g = el('g', { transform: `translate(${ox},0)` }, svg);
   el('line', { x1: VB[view][0] - 40, y1: 752, x2: VB[view][0] + VB[view][2] + 40, y2: 752, stroke: C.ground, 'stroke-width': 4 }, g);
-  const A = pose(view, { ph: 'address', th: 0 }, P, spec), ball = A.ball;
+  const A = pose(view, { ph: 'address', th: 0 }, P, spec, G), ball = A.ball;
   drawProps(g, view, spec.props, A);
   for (const k of spec.guides || []) drawGuides(g, view, k, A);
-  el('circle', { cx: ball[0], cy: ball[1], r: 8, fill: '#fff', stroke: '#B9AE9C', 'stroke-width': 1.5 }, g);
+  if (!spec.noClub) el('circle', { cx: ball[0], cy: ball[1], r: 8, fill: '#fff', stroke: '#B9AE9C', 'stroke-width': 1.5 }, g);
   let spineClub = null;
-  if ((spec.props || []).includes('spineClub')) spineClub = el('line', { stroke: '#D9A21B', 'stroke-width': 6, 'stroke-linecap': 'round' }, g);
+  if (!G && (spec.props || []).includes('spineClub')) spineClub = el('line', { stroke: '#D9A21B', 'stroke-width': 6, 'stroke-linecap': 'round' }, g);
   const F = makeFigure(g, color, spec);
   if (label) el('text', { x: VB[view][0] + 16, y: VB[view][1] + 40, 'text-anchor': 'start', fill: color, 'font-size': 34, 'font-weight': 700, 'font-family': 'system-ui, sans-serif' }, g).textContent = label;
-  return { F, spineClub, g };
+  return { F, spineClub, g, G };
 }
 
 function frameFor(seg, t) { const T = total(seg); return stateAt(seg, ((t % T) + T) % T); }
 
-function mountFault(root, id) {
+function mountFault(root, id, body) {
   const spec = FAULT_ANIM[id]; if (!spec) return;
   const view = spec.view, [x0, y0, w, h] = VB[view];
   root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w * 2} ${h}" role="img" aria-label="Animation: your swing with this fault next to the corrected swing"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${spec.watch.replace(/[&<>]/g, '')}</span></div>`;
   const svg = root.querySelector('svg');
   el('rect', { x: x0 + w - 1, y: y0 + 20, width: 2, height: h - 40, fill: '#00000014' }, svg);
-  const mk = (P, color, label, ox, tmp) => ({ ...buildScene(svg, view, ox, { ...spec, ...tmp }, P, color, label), P, tmp: { ...spec, ...tmp } });
-  const yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {});
-  const fix = mk({}, C.fix, 'The fix', w, spec.fixTop ? { top: spec.fixTop } : {});
-  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w * 2, h]);
-  if (gl) { hideSvgBody(yours.F); hideSvgBody(fix.F); }
   const segOf = (s, tmp) => timeline({ ...s, ...tmp, backT: tmp.tempo ? tmp.tempo[0] : undefined, downT: tmp.tempo ? tmp.tempo[1] : undefined, slow: spec.tempo ? 1.4 : 2.2 });
   const segFix = segOf(spec, { top: spec.fixTop, tempo: spec.tempo ? [0.9, 0.3] : null });
   let segY = segOf(spec, { top: spec.top, tempo: spec.tempo });
+  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w * 2, h], body);
+  const mk = (P, color, label, ox, tmp, seg) => { const o = { ...spec, ...tmp }; return { ...buildScene(svg, view, ox, o, P, color, label, gl && golferFor(body, P, o, seg)), P, tmp: o }; };
+  const yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {}, segY);
+  const fix = mk({}, C.fix, 'The fix', w, spec.fixTop ? { top: spec.fixTop } : {}, segFix);
+  if (gl) { hideSvgBody(yours.F); hideSvgBody(fix.F); }
   const segY2 = spec.tempoAlt ? segOf(spec, { top: spec.top, tempo: spec.tempoAlt }) : null;
   // both sides loop on the longer timeline so they start together
   const T = Math.max(total(segFix), total(segY), segY2 ? total(segY2) : 0) + 0.3;
@@ -533,7 +555,7 @@ function mountFault(root, id) {
       const sF = stillSt || stateAt(segFix, Math.min(lt, total(segFix) - 1e-3));
       const m = gl && gl.begin();
       for (const [side, st, ox, col] of [[yours, sY, 0, C.fault], [fix, sF, w, C.fix]]) {
-        const J = pose(view, st, side.P, side.tmp); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P);
+        const J = pose(view, st, side.P, side.tmp, side.G); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P);
         if (m) gl.figure(m, ox, [x0, y0, w, h], J.cam, J.B, { shirt: col, club: !!J.head2 });
       }
       if (lt < 0.05) { yours.F.pts = []; fix.F.pts = []; }
@@ -542,15 +564,15 @@ function mountFault(root, id) {
   player(root, () => p);
 }
 
-function mountDrill(root, name) {
+function mountDrill(root, name, body) {
   const spec = DRILL_ANIM[name]; if (!spec) return;
   const view = spec.view, [x0, y0, w, h] = VB[view];
   root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w} ${h}" role="img" aria-label="Animation of the drill"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button>${spec.metronome ? '<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span class="muted small">${view === 'fo' ? 'Face on' : 'Down the line'}</span></div>`;
   const svg = root.querySelector('svg');
-  const sc = buildScene(svg, view, 0, spec, {}, C.fix, '');
-  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w, h]);
-  if (gl) hideSvgBody(sc.F);
   const seg = timeline(spec), T = total(seg);
+  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w, h], body);
+  const sc = buildScene(svg, view, 0, spec, {}, C.fix, '', gl && golferFor(body, {}, spec, seg));
+  if (gl) hideSvgBody(sc.F);
   const beats = [...root.querySelectorAll('.beats i')];
   const backT = 0.9 * (spec.slow ?? 2.2), downT = 0.3 * (spec.slow ?? 2.2);
   player(root, () => ({
@@ -558,12 +580,10 @@ function mountDrill(root, name) {
     render(t, still) {
       if (this.t0 === null || still) this.t0 = t;
       const lt = (t - this.t0) % T, st = stateAt(seg, Math.min(lt, T - 1e-3));
-      const J = pose(view, st, {}, spec); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : st.ph === 'down' ? 1 - st.d : 0;
+      const J = pose(view, st, {}, spec, sc.G); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : st.ph === 'down' ? 1 - st.d : 0;
       drawFigure(sc.F, J, spec, {});
       if (gl) {
-        let B = J.B;
-        if (spec.leadArmOnly) { const t = V.add(B.hipR, [0.03, -0.14, 0.13]); B = { ...B, trailHand: t, elR: ik(B.shR, t, SEG.upper, SEG.fore, [0.3, 0, -1]) }; } // trail hand off the club
-        const m = gl.begin(); gl.figure(m, 0, [x0, y0, w, h], J.cam, B, { shirt: C.fix, club: !!J.head2 });
+        const m = gl.begin(); gl.figure(m, 0, [x0, y0, w, h], J.cam, J.B, { shirt: C.fix, club: !!J.head2 && !spec.noClub });
       }
       if (sc.spineClub) { const ang = (90 + (J.spine)) * D2R, dir = [Math.sin(J.spine * D2R), -Math.cos(J.spine * D2R)], base = [J.hip[0] - 34 * Math.cos(J.spine * D2R) - 10, J.hip[1] - 34 * Math.sin(J.spine * D2R) + 30]; L(sc.spineClub, base, [base[0] + dir[0] * 330, base[1] + dir[1] * 330]); void ang; }
       if (beats.length) { // 3 beats back, 1 down: light the beat in progress
@@ -575,12 +595,29 @@ function mountDrill(root, name) {
   }));
 }
 
+// The body file and WebGL, once. null = use the SVG figure.
+let golfer;
+const getGolfer = () => golfer ??= loadBody().then(b => (glRenderer(b) ? b : null)).catch(e => { console.warn('3D golfer unavailable:', e.message); golfer = null; return null; });
+// Diagrams are built when they come near the screen, one at a time, so a report with many drills stays quick.
+let queue = Promise.resolve();
+const near = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); build(e.target); } }, { rootMargin: '300px' }) : null;
+function build(n) {
+  queue = queue.then(getGolfer).then(body => new Promise(done => setTimeout(() => {
+    const v = n.getAttribute('data-anim'), i = v.indexOf(':'), kind = v.slice(0, i), key = v.slice(i + 1);
+    try { if (n.isConnected) kind === 'fault' ? mountFault(n, key, body) : mountDrill(n, key, body); } catch (e) { console.error(e); n.remove(); }
+    done();
+  }, 0)));
+}
+
 // Find [data-anim] placeholders under root and start them. "fault:<id>" or "drill:<name>".
 export function mountAll(root) {
   for (const n of root.querySelectorAll('[data-anim]:not([data-mounted])')) {
     n.setAttribute('data-mounted', '1');
-    const v = n.getAttribute('data-anim'), i = v.indexOf(':'), kind = v.slice(0, i), key = v.slice(i + 1);
-    try { kind === 'fault' ? mountFault(n, key) : mountDrill(n, key); } catch (e) { console.error(e); n.remove(); }
+    const v = n.getAttribute('data-anim'), i = v.indexOf(':'), fault = v.slice(0, i) === 'fault', spec = (fault ? FAULT_ANIM : DRILL_ANIM)[v.slice(i + 1)];
+    if (!spec) { n.remove(); continue; }
+    const [x, y, w, h] = VB[spec.view]; // holds the space until the diagram is built
+    n.innerHTML = `<div class="anim-stage"><svg viewBox="${x} ${y} ${fault ? w * 2 : w} ${h}" aria-hidden="true"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button" disabled>…</button></div>`;
+    near ? near.observe(n) : build(n);
   }
 }
-export const _test = { body3, timeline, stateAt, total }; // for test/replay.mjs
+export const _test = { body3, timeline, stateAt, total, golferFor, FAULT_ANIM, DRILL_ANIM }; // for test/replay.mjs
