@@ -5,6 +5,7 @@
 //   node tools/inbox.mjs brief FILE.json       check and store the golfer's coach's brief and practice plan
 //   node tools/inbox.mjs push                  commit and push the data repo
 //   node tools/inbox.mjs status                what is waiting
+//   node tools/inbox.mjs wait [--mins 115]     watch for new work and stop as soon as some arrives (run it in the background)
 //
 // Everything stays in the private data repo (checked out next to this one, or DATA_REPO=path).
 import fs from 'node:fs';
@@ -39,7 +40,22 @@ const store = d => {
 const read = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return die(`Can't read ${f}: ${e.message}`); } };
 const check = (kind, r) => { const p = problems(kind, r, { faultIds: Object.keys(FAULTS) }); if (p.length) die('Not saved:\n- ' + p.join('\n- ')); };
 
-if (cmd === 'next' || cmd === 'status') {
+if (cmd === 'wait') {
+  const mi = args.indexOf('--mins'), end = Date.now() + (mi >= 0 ? +args[mi + 1] : 115) * 60000, every = +process.env.INBOX_EVERY || 20000;
+  const lock = path.join(DATA, '.git', 'coach-wait'), alive = p => { try { process.kill(p, 0); return true; } catch { return false; } };
+  const old = fs.existsSync(lock) ? +fs.readFileSync(lock, 'utf8') : 0;
+  if (old && alive(old)) { console.log('ALREADY WATCHING'); process.exit(0); }
+  fs.writeFileSync(lock, String(process.pid)); process.on('exit', () => fs.rmSync(lock, { force: true }));
+  const count = () => { // looks at GitHub's copy only: the checkout may be in use
+    try { git('fetch', '-q', 'origin', 'main'); return git('ls-tree', '--name-only', 'origin/main', INBOX + '/').split('\n').filter(f => f.endsWith('.json') && f !== CONTEXT_PATH).length; } catch { return 0; }
+  };
+  const sleep = ms => new Promise(f => setTimeout(f, ms));
+  for (;;) {
+    if (count()) { await sleep(every); console.log(`NEW WORK: ${count()} waiting. Handle it now, then start the watch again.`); process.exit(0); }
+    if (Date.now() + every > end) { console.log('NOTHING CAME. Do nothing: the next scheduled check starts the watch again.'); process.exit(0); }
+    await sleep(every);
+  }
+} else if (cmd === 'next' || cmd === 'status') {
   pull();
   const all = waiting(), broken = all.filter(x => x.broken), ok = all.filter(x => !x.broken);
   if (!all.length) { console.log('INBOX EMPTY'); process.exit(0); }
@@ -78,4 +94,4 @@ if (cmd === 'next' || cmd === 'status') {
     try { git('push', '-q', 'origin', 'HEAD:main'); break; } catch (e) { if (i > 3) die('git push failed: ' + (e.stderr || e.message)); }
   }
   console.log('Pushed.');
-} else die('next | save ID FILE | brief FILE | push | status');
+} else die('next | save ID FILE | brief FILE | push | status | wait');

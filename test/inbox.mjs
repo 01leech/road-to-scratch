@@ -36,11 +36,13 @@ g('init', '-q', '--bare', '-b', 'main', path.join(T, 'o.git')); g('clone', '-q',
 fs.mkdirSync(path.join(D, 'inbox')); const w = (f, d) => fs.writeFileSync(path.join(D, f), JSON.stringify(d));
 w('inbox/context.json', {}); w('inbox/shot-abc.json', { kind: 'shot', at: '2026-12-20', text: 'hello', refs: { shotId: id }, images: [{ label: 'x', b64: Buffer.from('jpg').toString('base64') }] });
 g('-C', D, 'checkout', '-q', '-B', 'main'); g('-C', D, 'add', '-A'); g('-C', D, 'commit', '-qm', 'x'); g('-C', D, 'push', '-q', '-u', 'origin', 'main');
-const tool = (...x) => { try { return execFileSync('node', [new URL('../tools/inbox.mjs', import.meta.url).pathname, ...x], { encoding: 'utf8', env: { ...process.env, DATA_REPO: D }, stdio: 'pipe' }); } catch (e) { return 'ERR ' + e.stderr; } };
+const tool = (...x) => { try { return execFileSync('node', [new URL('../tools/inbox.mjs', import.meta.url).pathname, ...x], { encoding: 'utf8', env: { ...process.env, DATA_REPO: D, INBOX_EVERY: '200' }, stdio: 'pipe' }); } catch (e) { return 'ERR ' + e.stderr; } };
+ok(/NEW WORK: 1/.test(tool('wait', '--mins', '0.05')), 'tool: wait stops when work is there');
 const nx = tool('next'), pic = /Picture (\S+):/.exec(nx)?.[1]; ok(/1 waiting: 1 shot/.test(nx) && /hello/.test(nx) && fs.readFileSync(pic, 'utf8') === 'jpg', 'tool: next unpacks the item');
 w('bad.json', { screen: true }); w('ok.json', good); w('brief.json', brief);
 ok(/ERR Not saved/.test(tool('save', 'shot-abc', path.join(D, 'bad.json'))) && fs.existsSync(path.join(D, 'inbox/shot-abc.json')), 'tool: a bad result is refused');
 ok(/Saved/.test(tool('save', 'shot-abc', path.join(D, 'ok.json'))) && /Brief saved/.test(tool('brief', path.join(D, 'brief.json'))) && /Pushed/.test(tool('push')) && /INBOX EMPTY/.test(tool('next')), 'tool: save, brief, push, empty');
+ok(/NOTHING CAME/.test(tool('wait', '--mins', '0.01')), 'tool: wait gives up quietly');
 const res = parseResults(g('-C', path.join(T, 'o.git'), 'show', 'main:results/results.json')); ok(res.items['shot-abc'].refs.shotId === id && res.brief.headline === 'h', 'tool: results pushed with the item\'s refs');
 fs.rmSync(T, { recursive: true });
 process.exit(fail ? 1 : 0);

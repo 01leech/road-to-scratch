@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-c';
+export const VERSION = '2026.12.22-d';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -75,7 +75,7 @@ async function boot() {
   ver.textContent = 'Swing Lab · version ' + VERSION; document.body.appendChild(ver);
   const net = () => { $('#netnote').textContent = navigator.onLine ? '' : 'Offline · still works'; };
   addEventListener('online', net); addEventListener('offline', net); net();
-  setTimeout(autoSync, 2500); setInterval(autoSync, 300000); addEventListener('online', autoSync);
+  setTimeout(autoSync, 2500); setInterval(autoSync, 60000); addEventListener('online', autoSync);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) autoSync(); });
 }
 const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
@@ -383,6 +383,7 @@ async function sendAll() {
     if (!syncCfg) return;
     if (r.error) { syncCfg.sendError = r.error; await saveKV('sync', syncCfg); if (n === 0) toast('Not sent to Claude yet: see Data & settings'); break; }
     o.sent = Date.now(); n++; syncCfg.sendError = ''; await saveOutbox(); await saveKV('sync', syncCfg); store.del('kv', 'ob:' + o.id).catch(() => {});
+    if (location.hash.startsWith('#session-')) refreshCoach(true);
   }
   if (n) { await put(inbox.CONTEXT_PATH, JSON.stringify(gameContext(), null, 1), 'Swing Lab: the whole game'); refreshCoach(true); }
 }
@@ -420,12 +421,12 @@ async function pullResults() {
   return { shots, fixed, swings, answers, newBrief };
 }
 const resultMsg = r => !r ? '' : [r.shots && (r.fixed ? `Claude checked ${r.shots} shot${r.shots > 1 ? 's' : ''} and corrected ${r.fixed}` : `Claude checked ${r.shots} shot${r.shots > 1 ? 's' : ''}`), r.swings && 'New coach\'s read of your swing', r.answers && 'Your coach answered', r.newBrief && 'New plan from your coach'].filter(Boolean).join('. ');
-// Waiting work is looked for every 10 minutes while the app is open, and whenever it is opened again.
+// An answer that is due is looked for every minute while the app is open; otherwise the repo is read every half hour.
 async function autoSync() {
   if (!syncCfg?.token || busy || document.hidden) return;
   sendOutbox();
   const waits = outbox.some(o => o.sent && !o.done);
-  if (Date.now() - (syncCfg.tried || 0) < (waits ? 240000 : 1800000)) return;
+  if (Date.now() - (syncCfg.tried || 0) < (waits ? 55000 : 1800000)) return;
   const m = await syncNow(), t = resultMsg(m.coach); if (t) { toast(t); refreshCoach(); }
 }
 // Redraw the open screen after news from Claude, but never under someone's fingers.
@@ -437,7 +438,7 @@ function refreshCoach(sentOnly) {
   else if (h === 'plan') { renderPlan(); back(); } else if (h === 'practice') { renderPractice(true); back(); } else if (h === 'analyze') drawRx();
 }
 const itemsFor = s => outbox.filter(o => o.refs?.sessions?.includes(s.id) && (o.kind === 'swing' || o.kind === 'question') && !o.done);
-const waitText = o => o.sent ? 'Claude has it. The answer comes back here by itself, usually within an hour or two.' : syncCfg?.sendError ? syncCfg.sendError : 'Getting ready to send to Claude…';
+const waitText = o => o.sent ? 'Claude has it. The answer comes back here by itself, usually within a few minutes, at most about an hour (at night, the next morning).' : syncCfg?.sendError ? syncCfg.sendError : 'Sending to Claude… Keep the app open, it takes about a minute.';
 const askBox = (label, ph) => `<div class="ask"><label class="f">${label}<textarea id="askT" rows="2" maxlength="600" placeholder="${ph}"></textarea></label><button class="btn small" id="askGo">Send question</button></div>`;
 const qaHTML = list => list.map(q => `<div class="qa"><p><b>${esc(q.q)}</b></p>${q.a ? `<p>${esc(q.a)}</p>` : '<p class="muted small">Waiting for Claude</p>'}</div>`).join('');
 function wireAsk(s) {
