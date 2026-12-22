@@ -486,7 +486,9 @@ export function summarize(swings) {
   return summary;
 }
 
+// opts.from: only look at the video from this frame on.
 export function analyze(frames, fps, opts = {}) {
+  if (opts.from) frames = frames.map((f, i) => i < opts.from ? null : f);
   const seg = findSwings(frames, fps, { relaxed: !!opts.relaxed });
   let view = opts.view && opts.view !== 'auto' ? opts.view : null;
   if (!view) {

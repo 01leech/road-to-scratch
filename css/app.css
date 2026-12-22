@@ -301,7 +301,7 @@ textarea::placeholder{opacity:.45;font-style:italic}
 .ring text{text-anchor:middle;fill:var(--ink)}.ring .rn{font-size:40px;font-weight:800}.ring .rs{font-size:14px;fill:var(--muted)}
 .scchips{display:flex;gap:8px;overflow-x:auto;margin:14px -4px 0;padding:4px}
 .scchips button{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink);font:inherit;font-weight:700;cursor:pointer}
-.scchips i{font-style:normal;color:var(--muted);font-size:14px}.scchips .on{border-color:var(--green2);box-shadow:0 0 0 1px var(--green2)}
+.scchips i{font-style:normal;color:var(--muted);font-size:14px}.scchips .pr{border-style:dashed;color:var(--muted);font-weight:600;font-size:14px}.scchips .on{border-color:var(--green2);box-shadow:0 0 0 1px var(--green2)}
 .scpos{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}.scpos figure{margin:0;text-align:center;min-width:0}
 .scpos img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;background:#000}.scpos .sc{position:relative}.scpos img+.sc{margin-top:-15px;box-shadow:0 0 0 2px var(--card)}
 .scpos figcaption{font-size:12px;font-weight:700;margin-top:4px;overflow-wrap:anywhere}

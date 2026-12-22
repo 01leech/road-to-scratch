@@ -318,3 +318,9 @@ new thresholds.
 7. **The display summary in `js/app.js`** averages every swing, including `lowConfidence` ones. `diagnose()`
    already drops flagged swings itself, so faults are right, but the numbers table can include them. Use the
    exported `summarize(swings.filter(s => !s.lowConfidence))` there.
+
+## Real shot or practice swing
+The app looks for a ball that leaves its spot at impact, listens for the strike, and compares the swings of one video. Limits:
+- A ball hidden from the camera (behind a foot, very small in the picture, white on a white mat) can't be followed. Without sound either, only the order and the speed of the swings are left: the last of two or three is taken as the shot.
+- The video must run until about half a second after impact.
+- A practice swing filmed on its own, with no other swing to compare, counts unless the picture proves otherwise; the report then asks.

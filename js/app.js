@@ -17,7 +17,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-f';
+export const VERSION = '2026.12.22-g';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -62,7 +62,7 @@ async function boot() {
   new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
   window.addEventListener('hashchange', route);
   route();
-  setTimeout(() => remeasureOld().then(n => { if (n && !busy && scrollY < 60 && /^#?(session-|progress|$)/.test(location.hash)) route(); }), 1500);
+  setTimeout(() => remeasureOld().then(async n => n + await recheckShots()).then(n => { if (n && !busy && scrollY < 60 && /^#?(session-|progress|$)/.test(location.hash)) route(); }), 1500);
   i18n.start().catch(e => console.error(e));
   const lp = $('#lang'); lp.value = i18n.lang;
   lp.addEventListener('change', () => i18n.setLang(lp.value));
@@ -218,7 +218,7 @@ function runLine(x) {
   if (x.kind === 'screen') return `${n}: RangeX screen, but the shot numbers couldn't be read on this phone (skipped)`;
   if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
   if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : x.clubFrom === 'screen, one clear read' ? 'read from the screen on one frame: check it' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
-  if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
+  if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.practice ? `, ${x.practice} practice cut out` : ''}${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
   return `${n}: not finished`;
 }
 
@@ -413,7 +413,8 @@ async function pullResults() {
         }
       }
     } else if (x.kind === 'swing' || (x.kind === 'question' && refs.qid)) {
-      if (x.kind === 'swing') for (const s of sessions) if (refs.sessions?.includes(s.id)) { s.coach = { at: Date.parse(x.at) || Date.now(), c: x.r }; touched.set(s.id, s); swings++; }
+      if (x.kind === 'swing') for (const s of sessions) if (refs.sessions?.includes(s.id)) { s.coach = { at: Date.parse(x.at) || Date.now(), c: x.r };
+        if (!s.sim && inbox.applyPractice(s, x.r)) rescore(s); touched.set(s.id, s); swings++; }
       const q = refs.qid && coachQA.find(q => q.id === refs.qid); if (q && x.r.answer) { q.a = x.r.answer; q.done = Date.now(); answers++; }
     }
   }
@@ -530,7 +531,7 @@ async function analyseFiles(files, opts = {}) {
   const id = uid();
   let readShots = 0, savedShots = 0;
   const simSess = {}, simMissed = [], clubNotes = [];
-  const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
+  const session = { id, shotRules: SHOT_RULES, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   // The numbers read off the RangeX screen (a video or a photo) -> Practice, or the review card when they don't add up.
   async function keepShot(rx, file, when, lg, images = null) {
@@ -611,7 +612,7 @@ async function analyseFiles(files, opts = {}) {
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely, speed: rx.speed } : 'shot panel not readable';
         if (rx?.panel) { settings.rxPanel = rx.panel; if (rx.gridShape) settings.rxGrid = rx.gridShape; saveKV('settings', settings); } // next video: look there first, with the grid's shape
-        const sure = scr.at.every(a => a[1] > 0.12 && a[2] > 0.01);
+        const sure = scr.at.every(a => a[1] > 0.12 && a[2] > 0.01 && a[3] > 0.04);
         let images = null;
         if (claudeOn() && (rx || sure)) { // two clear stills of the screen for Claude to check the numbers against
           const ok = (rx?.tries || lg.read || []).filter(x => x.ok).map(x => x.t), d = v.duration || 0;
@@ -643,6 +644,8 @@ async function analyseFiles(files, opts = {}) {
             // every RangeX replay holds one real swing (the owner films only those): when the usual checks reject it
             // (a guide line drawn on the replay, a short clip, a misread replay speed), take the clearest movement
             if (!res.swings.length) { res = analyze(tr.frames, tr.fps * rx.speed, { view, relaxed: true }); if (res.swings.length) (lg.relaxed ||= []).push(view); }
+            // the replay is cut around one shot: if it also shows a rehearsal, or plays twice, keep the fastest swing
+            if (res.swings.length > 1) res.swings = [res.swings.reduce((b, w) => (w.quality?.speed || 0) > (b.quality?.speed || 0) ? w : b)];
             (lg.swings ||= {})[view] = res.swings.length;
             if (!res.swings.length) { simMissed.push(what); continue; }
             const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
@@ -680,26 +683,22 @@ async function analyseFiles(files, opts = {}) {
       liveClips.set(key, file);
       session.clips.push({ key, name: file.name, fps: tr.fps, w: tr.width, h: tr.height, duration: tr.duration, view: res.view });
       if (res.swings.length) { // real shot or practice swing: impact sound and the ball leaving
-        status('Checking which swings hit a ball…');
-        const aud = await shot.audioOf(file);
+        status('Cutting out the practice swings…');
+        let { hits, balls } = await shot.judgeVideo(v, file, tr.frames, tr.fps, res.swings, seek);
         if (!live()) { closeVideo(v); return 'cancelled'; }
-        const hits = aud ? shot.transients(aud.x, aud.rate) : null;
-        const balls = [];
-        for (const sw of res.swings) balls.push(await shot.ballCheck(v, tr.frames, sw, tr.fps, seek).catch(() => ({ found: false, gone: null })));
-        const at = i => tr.frames[i] || tr.frames.slice(Math.max(0, i - 6), i + 7).find(Boolean);
-        const info = res.swings.map(sw => {
-          const f = at(sw.address), P = k => [f.p[k * 3], f.p[k * 3 + 1]];
-          const L = f ? Math.hypot((P(11)[0] + P(12)[0] - P(23)[0] - P(24)[0]) / 2, (P(11)[1] + P(12)[1] - P(23)[1] - P(24)[1]) / 2) : 0;
-          return { t: (sw.t.impact + 0.5) / tr.fps, speed: sw.quality?.speed, feet: f ? [(P(27)[0] + P(28)[0]) / 2, (P(27)[1] + P(28)[1]) / 2] : null, L };
-        });
-        const cls = shot.routine(shot.classify(res.swings, tr.fps, hits, balls), info);
-        const near = t => { const h = (hits || []).map(h => ({ dt: +(h.t - t).toFixed(3), ratio: Math.round(h.ratio), lvl: h.level })).sort((p, q) => Math.abs(p.dt) - Math.abs(q.dt))[0]; return h ? { dt: h.dt, ratio: h.ratio, rel: +(h.lvl / Math.max(...hits.map(x => x.level))).toFixed(2) } : null; };
-        res.swings.forEach((sw, i) => { const b = balls[i]; sw.shot = { ...cls[i], ev: { t: +info[i].t.toFixed(2), speed: info[i].speed, click: near(info[i].t), clicks: hits ? hits.length : null, ballGone: b.found ? b.gone : null }, sound: !!aud, ball: b.found ? { x: Math.round(b.x), y: Math.round(b.y), r: +b.r.toFixed(1) } : null }; });
+        if (res.swings.every(shot.isPractice)) { // only rehearsals: the shot itself must come later, so look again with a more forgiving eye
+          const last = Math.max(...res.swings.map(w => w.finish)), more = analyze(tr.frames, tr.fps, { view: res.view, relaxed: true, from: last + 1 }).swings;
+          if (more.length) {
+            const both = [...res.swings, ...more], j = await shot.judgeVideo(v, file, tr.frames, tr.fps, both, seek);
+            if (!live()) { closeVideo(v); return 'cancelled'; }
+            if (more[0].shot.hit) { res.swings = both; ({ hits, balls } = j); lg.relaxed = true; }
+          }
+        }
+        lg.practice = res.swings.filter(shot.isPractice).length; lg.swings = res.swings.length - lg.practice;
         // exact contact: the frame the ball leaves, else the click of the strike; the hands' lowest point is only close
         for (let i = 0; i < res.swings.length; i++) {
           const sw = res.swings[i]; if (shot.isPractice(sw)) continue;
-          const off = balls[i].gone ? await shot.ballLeaves(v, sw, tr.fps, balls[i], seek).catch(() => null) : null;
-          if (!live()) { closeVideo(v); return 'cancelled'; }
+          const off = balls[i].off ?? null;
           if (!retime(tr.frames, sw, tr.fps, res.view, off, 'ball')) retime(tr.frames, sw, tr.fps, res.view, shot.clickFrame(sw, tr.fps, hits), 'sound');
         }
       }
@@ -718,7 +717,7 @@ async function analyseFiles(files, opts = {}) {
         let ol = tr.masks || null;
         if (!ol && !window.__fakeTrack) {
           status('Outlining your swing for the replay…');
-          ol = await trackOutlines(v, tr.fps, res.swings.map(w => [w.start, w.end]), { quality: settings.quality, onProgress: status, signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; return null; });
+          ol = await trackOutlines(v, tr.fps, res.swings.filter(w => !shot.isPractice(w)).map(w => [w.start, w.end]), { quality: settings.quality, onProgress: status, signal: me.signal }).catch(e => { if (e && e.name === 'AbortError') throw e; return null; });
           if (!live()) { closeVideo(v); return 'cancelled'; }
         }
         const keep = ol && ol.rle.map((m, i) => m && res.swings.some(w => i >= w.start && i <= w.end) ? m : null);
@@ -772,8 +771,8 @@ async function analyseFiles(files, opts = {}) {
     rescore(session);
     await store.put('sessions', session);
     sessions.unshift(session);
-    const nSw = session.swings.length;
-    setT(`Done: ${nSw} swing${nSw === 1 ? '' : 's'} analysed`); status('Your report is ready.', 1); job.link = '#session-' + id;
+    const nPr = session.practiceCount || 0, nSw = session.swings.length - nPr;
+    setT(nSw ? `Done: ${nSw} swing${nSw === 1 ? '' : 's'} analysed` : 'Only practice swings found'); status(nPr && nSw ? `${nPr} practice swing${nPr === 1 ? '' : 's'} cut out. Your report is ready.` : nSw ? 'Your report is ready.' : 'No ball was hit in this video. Keep filming until the ball is gone, or open the report if this is wrong.', 1); job.link = '#session-' + id;
     busy = null; doneUI(false);
     if (opts.stay) return 'done:' + id;
     if (readShots) { toast('Shot numbers are waiting for you to check on the Analyze tab.'); drawRx(); }
@@ -863,10 +862,10 @@ function fixHTML(id, extra = '') {
 // Averages and diagnosis over the swings that count: tracked with confidence and not practice swings.
 function rescore(session) {
   const real = session.swings.filter(w => !shot.isPractice(w));
-  const base = real.length ? real : session.swings;
+  const base = real;
   const usable = base.filter(w => !w.lowConfidence);
   const summary = summarize(usable.length ? usable : base);
-  const dx = diagnose(summary, session.view, base);
+  const dx = real.length ? diagnose(summary, session.view, base) : { faults: [], strengths: [] };
   Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], unsure: dx.unsure || [], rules: RULES, swingCount: session.swings.length,
     usableCount: usable.length, practiceCount: session.swings.length - real.length });
 }
@@ -886,6 +885,37 @@ async function remeasureOld() {
     } catch (e) { console.warn('re-measuring', e); }
     await new Promise(q => setTimeout(q, 30));
   }
+  return n;
+}
+// Reports made before the better practice-swing check are judged again from their stored videos, in the background. What the
+// owner set by hand stays.
+const SHOT_RULES = 2;
+async function recheckShots() {
+  let n = 0;
+  for (const s of [...sessions]) {
+    if (s.sim || (s.shotRules || 1) >= SHOT_RULES) continue;
+    if (busy || document.hidden) break;
+    let changed = false;
+    try {
+      const { openVideo, closeVideo, seek } = await import('./pose.js');
+      for (let ci = 0; ci < s.clips.length; ci++) {
+        const c = s.clips[ci], sws = s.swings.filter(w => (w.clip || 0) === ci && w.t), file = await store.get('videos', c.videoKey || c.key).catch(() => null), rec = file && await store.get('poses', c.key);
+        if (!sws.length || !rec?.frames) continue;
+        const v = await openVideo(file);
+        try {
+          const was = sws.map(shot.isPractice);
+          await shot.judgeVideo(v, file, store.unpackFrames(rec.frames), rec.fps, sws, seek);
+          if (sws.some((w, i) => shot.isPractice(w) !== was[i])) changed = true;
+        } finally { closeVideo(v); }
+        if (busy) break;
+      }
+      if (busy || !sessions.includes(s)) continue; // interrupted or deleted: tried again next time
+      s.shotRules = SHOT_RULES; if (changed) { rescore(s); n++; }
+      await store.put('sessions', s);
+    } catch (e) { console.warn('practice-swing check', e); s.shotRules = SHOT_RULES; await store.put('sessions', s).catch(() => {}); }
+    await new Promise(q => setTimeout(q, 50));
+  }
+  if (n) toast(n === 1 ? 'Practice swings cut out of 1 older report' : `Practice swings cut out of ${n} older reports`);
   return n;
 }
 // How often a fault showed and what agreed, in one line.
@@ -914,11 +944,12 @@ const ring = n => `<svg class="ring" viewBox="0 0 120 120" role="img" aria-label
 function scoreCard(s, i) {
   const all = s.swings.map(w => swingScore(s, w)), w = s.swings[i], q = all[i], avg = sessionScore(s), area = id => q?.areas.find(x => x.id === id);
   const pos = [['address', 'Setup', 'setup'], ['top', 'Backswing', 'back'], ['impact', 'Downswing', 'down'], ['finish', 'Finish', 'finish']];
+  const nReal = s.swings.filter(x => !shot.isPractice(x)).length, prs = s.swings.map((x, k) => shot.isPractice(x) ? k : -1).filter(k => k >= 0), nextPr = prs.find(k => k > i) ?? prs[0]; // tapping again walks through them
   const why = shot.isPractice(w) ? 'Practice swing: not scored' : s.coach?.c?.tracking?.ok === false ? 'The body tracking slipped, so no score' : 'Tracking not clear enough to score';
   return `<div class="sctop">${ring(q ? q.total : null)}<div><h2>${esc(q ? bandWord(q.total) : 'No score')}</h2>
       <p class="small">${q ? q.weakest ? `<span>Improve first:</span> <b>${esc(q.areas.find(x => x.id === q.weakest).label)}</b>` : '<span>Every part looks textbook</span>' : `<span>${esc(why)}</span>`}</p>
       ${all.filter(Boolean).length > 1 ? `<p class="small muted"><span>Average ${avg}</span> · <span>Best ${Math.max(...all.filter(Boolean).map(x => x.total))}</span></p>` : ''}</div></div>
-    ${s.swings.length > 1 ? `<div class="scchips" role="group" aria-label="Choose swing">${s.swings.map((x, k) => `<button type="button" data-sw="${k}" class="${k === i ? 'on' : ''}" aria-pressed="${k === i}"><i>${k + 1}</i>${shot.isPractice(x) ? '<span class="sc sc-none">P</span>' : badge(all[k] ? all[k].total : null)}</button>`).join('')}</div>` : ''}
+    ${s.swings.length > 1 && (nReal > 1 || nReal < s.swings.length) ? `<div class="scchips" role="group" aria-label="Choose swing">${s.swings.map((x, k) => shot.isPractice(x) ? '' : `<button type="button" data-sw="${k}" class="${k === i ? 'on' : ''}" aria-pressed="${k === i}"><i>${k + 1}</i>${badge(all[k] ? all[k].total : null)}</button>`).join('')}${nReal < s.swings.length ? `<button type="button" class="pr${shot.isPractice(w) ? ' on' : ''}" data-sw="${nextPr}">${s.swings.length - nReal} practice cut out</button>` : ''}</div>` : ''}
     <div class="scpos">${pos.map(([k, label, id]) => `<figure>${w.shots?.[k] ? `<img alt="${label}" src="${w.shots[k]}">` : ''}${badge(area(id)?.score ?? null)}<figcaption>${label}</figcaption></figure>`).join('')}</div>
     ${Number.isFinite(w.metrics.tempo) ? `<div class="sctempo"><span>Tempo</span><b>${w.metrics.tempo.toFixed(1)}:1</b>${badge(area('tempo')?.score ?? null)}</div>` : ''}
     <p class="small muted scnote"><span>100 = a textbook tour swing</span>${q && q.areas.some(x => x.score === null) ? ` · <span>– = not visible from this angle</span>` : ''}</p>`;
@@ -927,6 +958,7 @@ const ICON = { feel: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12
 // One fix, mostly picture: the title, yours next to the fix, the feel and the drill. The words are in the detailed analysis.
 function fixCard(s, top, S) {
   const c = s.coach?.c, t = c?.top_fix, id = c ? t?.fault : top?.id, f = FAULTS[id];
+  if (s.swings.every(shot.isPractice)) return '<section class="card dothis fixv"><p class="eyebrow">Fix first</p><h2>Only practice swings found</h2><p>Keep filming until the ball is gone. If one of these was a real shot, say so under "Watch your swing".</p></section>';
   if (!c && !top) return '<section class="card dothis fixv"><p class="eyebrow">Fix first</p><h2>No major faults found</h2><p>Film the other angle for a full picture.</p></section>';
   const title = t?.title || PLAIN[id] || f?.name, feel = t?.feel || f?.feels[0], d = f?.drills[0];
   return `<section class="card dothis fixv"><p class="eyebrow">${c ? 'Fix first · Claude coach' : 'Fix first'}</p><h2>${esc(title)}</h2>
@@ -987,7 +1019,7 @@ async function renderSession(id) {
   const by = k => s.swings.filter(w => w.impactBy === k).length;
   const timed = [by('ball') && `Impact was timed from the ball leaving in ${by('ball')} of ${s.swingCount} swings.`, by('sound') && `Impact was timed from the sound of the strike in ${by('sound')} of ${s.swingCount} swings.`].filter(Boolean);
   const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
-  const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : w.shot?.by === 'slower' ? 'slower than the swing next to it' : w.shot?.by === 'stepped' ? 'taken away from where you hit the ball' : 'no impact sound and the ball stayed put'))].join('; ');
+  const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : w.shot?.by === 'waiting' ? 'the ball was still waiting to be hit' : w.shot?.by === 'order' ? 'made just before the shot' : w.shot?.by === 'claude' ? 'Claude saw the ball stay' : w.shot?.by === 'slower' ? 'slower than the swing next to it' : w.shot?.by === 'stepped' ? 'taken away from where you hit the ball' : 'no impact sound and the ball stayed put'))].join('; ');
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
   const first = Math.max(0, s.swings.findIndex(w => swingScore(s, w)));
@@ -1008,7 +1040,7 @@ async function renderSession(id) {
         <button class="btn small" id="shotCopy">Something wrong? Copy details for Claude</button>${syncCfg?.token ? '<button class="btn small" id="shotSend">Send diagnostics to Claude</button>' : ''}
         <button class="btn small danger" id="del">Delete session</button></div></details></div>
     <h1 id="sname">${esc(s.name)}</h1>
-    <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'}${s.clips.length > 1 ? ` · ${s.clips.length} videos` : ''}</span></p>
+    <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount - pracN} swing${s.swingCount - pracN === 1 ? '' : 's'} · ${s.view === 'fo' ? 'Face on' : 'Down the line'}${s.clips.length > 1 ? ` · ${s.clips.length} videos` : ''}</span></p>
   </header>
   <section class="card score" id="scoreCard">${scoreCard(s, first)}</section>
   ${fixCard(s, top, S)}
@@ -1107,9 +1139,11 @@ async function renderSession(id) {
     });
   }
   const shotLine = i => {
-    const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
-    $('#shotLine').innerHTML = `<span class="tag ${pr ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : 'Shot: counted'}</span>${pr || w.practice !== undefined ? `<span class="muted small">${esc(how)}</span>` : ''}
-      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button>`;
+    const w = s.swings[i], pr = shot.isPractice(w), how = w.practice !== undefined ? 'you set this' : w.shot?.by ? (pr ? { sound: 'no impact sound at impact', ball: 'the ball did not move', 'sound+ball': 'no impact sound, and the ball did not move', waiting: 'the ball you hit later was still lying there', order: 'made just before the shot', claude: 'Claude saw the ball stay', slower: 'no sound or ball to go by, and it was clearly slower than the swing next to it', stepped: 'no sound or ball to go by, and you stepped in to a new spot before the next swing' } : { sound: 'impact sound heard', ball: 'the ball left its spot', 'sound+ball': 'impact sound heard and the ball left', order: 'the last swing before you stopped' })[w.shot.by] : 'could not tell (no sound or visible ball), so it counts';
+    const ask = !pr && w.practice === undefined && !s.sim && w.shot && !w.shot.sure && w.shot.hit !== true;
+    $('#shotLine').innerHTML = `<span class="tag ${pr || ask ? 'warn' : 'ok'}">${pr ? 'Practice swing: not counted' : ask ? 'Real shot? The video doesn\'t show it clearly' : 'Shot: counted'}</span>${pr || w.practice !== undefined ? `<span class="muted small">${esc(how)}</span>` : ''}
+      <button class="btn small" id="shotFlip">${pr ? 'It was a real shot' : 'It was a practice swing'}</button>${ask ? '<button class="btn small" id="shotYes">It was a real shot</button>' : ''}`;
+    $('#shotYes')?.addEventListener('click', async () => { w.practice = false; await store.put('sessions', s); shotLine(i); });
     const cp = $('#shotCopy').cloneNode(true); $('#shotCopy').replaceWith(cp);
     cp.addEventListener('click', async () => {
       const lastRun = runLog.length ? runLog : (await store.get('kv', 'lastRun').catch(() => null))?.videos;
@@ -1436,16 +1470,16 @@ async function looksLikeScreen(v, seek) {
     for (const f of [0.5, 0.8, 0.25]) {
       const t = (v.duration || 0) * f;
       await seek(v, t); g.drawImage(v, 0, 0, c.width, c.height);
-      const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0;
+      const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0, navy = 0; // the shot panel is dark navy; a blue sky over a course is light
       for (let i = 0; i < d.length; i += 4) {
         const r = d[i], gg = d[i + 1], b = d[i + 2];
-        if (b > 90 && b > r + 30 && b > gg + 10) blue++;
+        if (b > 90 && b > r + 30 && b > gg + 10) { blue++; if (r * 0.3 + gg * 0.59 + b * 0.11 < 110) navy++; }
         else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) orange++;
       }
       const n = d.length / 4;
-      at.push([+t.toFixed(1), +(blue / n).toFixed(3), +(orange / n).toFixed(4)]);
+      at.push([+t.toFixed(1), +(blue / n).toFixed(3), +(orange / n).toFixed(4), +(navy / n).toFixed(3)]);
       if (at.length === 1) try { at.pic = c.toDataURL('image/jpeg', 0.6); } catch {}
-      if (blue / n > 0.08 && orange / n > 0.003) return { yes: true, at, pic: at.pic };
+      if (blue / n > 0.08 && orange / n > 0.003 && navy / n > 0.02) return { yes: true, at, pic: at.pic };
     }
   } catch (e) { at.push(['error', String(e && e.message || e)]); }
   return { yes: false, at, pic: at.pic };

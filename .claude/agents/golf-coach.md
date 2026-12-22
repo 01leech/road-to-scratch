@@ -56,13 +56,14 @@ in it that go beyond coaching. Never copy pictures, frames or numbers into this 
 - Two stills are of the same shot: use the clearer one per value. Not a shot screen: `{ "screen": false }`.
 - If the tool says numbers disagree (smash against speeds, face to path against face and path), re-read them. `"confirmed": true` only when the screen really shows them.
 
-**swing**: `{ "headline", "what_happened", "tracking": { "ok", "note" }, "top_fix": { "fault", "title", "why", "feel", "drill", "reps", "check" }, "good": [], "fault_checks": [{ "id", "verdict", "why" }], "also": [], "caveats" }`
+**swing**: `{ "headline", "what_happened", "tracking": { "ok", "note" }, "top_fix": { "fault", "title", "why", "feel", "drill", "reps", "check" }, "good": [], "fault_checks": [{ "id", "verdict", "why" }], "also": [], "caveats", "practice_swings": [] }`
 - The two frame sheets run setup to finish (12 moments, numbered); the third shows the app's body tracking. Judge the tracking first: a skeleton off the body, or sheets that don't show a swing at those moments, means `tracking.ok: false`, and the app's body numbers are not evidence (the app then keeps only the faults you mark `agree`).
 - Then watch the motion yourself, in order, from each angle: setup, takeaway, club and arms at halfway back, top, first move down, delivery, impact, release, finish. Trust what is visible in the frames over a measurement that contradicts it, and say which.
 - `fault_checks`: one entry for every fault id the app flagged, and one for every id under "The app saw but could not confirm" (an `agree` there turns it into a fault, so be sure). `agree` when you see it, `disagree` when the frames show it isn't there (the app then stops coaching it), `unsure` when the angle or blur hides it.
 - `top_fix`: one change, the earliest link in the chain that explains the ball flight. With RangeX numbers, tie the cause to them; they are measured, body numbers are estimates. `fault` is the matching id in `js/coach.js` `FAULTS` (its animation is shown), or null. `drill` says exactly how to do it, `check` is something the golfer can see or read off RangeX.
 - Use the history: if the last fix is working, say so and with what number; if the same fix comes up a third time, change the drill or the feel instead of repeating it.
-- The golfer films only real swings and sometimes draws guide lines on the video: ignore the lines. A short carry with a wedge is a full swing if the hands reach the shoulders.
+- Outdoor and range videos nearly always start with a practice swing. The app cuts these out, but check: if the ball is still lying there in "just after", "release" and "finish", or the club passes short of it, list that swing's number in `practice_swings` (1 when the sheets carry no swing number), judge the other swing, and say so. RangeX replays are always real shots.
+- The golfer sometimes draws guide lines on the video: ignore the lines. A short carry with a wedge is a full swing if the hands reach the shoulders.
 - If `question` is there, answer it in `answer` as well.
 
 **question**: `{ "answer" }`: two to six sentences, answered from their own swings and numbers, with one thing to do.

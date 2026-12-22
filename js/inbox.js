@@ -54,6 +54,7 @@ export function problems(kind, r, { faultIds } = {}) {
     list(r, 'good', e, '', 3); list(r, 'also', e, '', 3); str(r, 'caveats', e, '', true);
     if (!Array.isArray(r.fault_checks)) e.push('fault_checks: a list (empty if the app flagged nothing)');
     else r.fault_checks.forEach((c, i) => { fault(c?.id ?? '', `fault_checks[${i}].id`); if (!['agree', 'disagree', 'unsure'].includes(c?.verdict)) e.push(`fault_checks[${i}].verdict: agree, disagree or unsure`); str(c, 'why', e, `fault_checks[${i}].`); });
+    if (r.practice_swings !== undefined && (!Array.isArray(r.practice_swings) || r.practice_swings.some(n => !Number.isInteger(n) || n < 1))) e.push('practice_swings: list of swing numbers (1, 2, …)');
     if (r.answer !== undefined) str(r, 'answer', e, '');
   } else if (kind === 'question') str(r, 'answer', e, '');
   else if (kind === 'brief') {
@@ -76,6 +77,13 @@ export function parseResults(text) {
 }
 // Claude's plan in the shape bay mode uses.
 export const briefPlan = b => b.plan.map((d, i) => ({ day: i + 1, title: d.title, blocks: d.blocks.map(x => ({ mins: x.mins, title: x.title, text: `${x.title}: ${x.reps}`, how: x.how, check: x.check })) }));
+// Swings Claude saw were rehearsals (the ball still there after impact) stop counting, unless the owner set them by hand.
+// Returns true when something changed.
+export function applyPractice(s, r) {
+  let n = 0;
+  for (const k of r.practice_swings || []) { const w = s.swings[k - 1]; if (!w || w.practice !== undefined || w.shot?.hit === false) continue; w.shot = { ...w.shot, hit: false, by: 'claude', sure: true }; n++; }
+  return n > 0;
+}
 // The faults that stand: those Claude looked for in the frames and did not see are left out, and when the body tracking
 // was off, only those Claude saw for itself stay.
 export const liveFaults = s => {
