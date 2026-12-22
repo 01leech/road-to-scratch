@@ -8,7 +8,13 @@ decides at each gate. Nothing in Now/Next needs a server, accounts or paid APIs.
 
 Value: strokes saved (S) or time saved (T). Effort: S/M/L.
 
+## Shipped (Dec 2026)
+- **Claude coach** through the owner's data repo (no API key): checks RangeX numbers against the picture, reads swings frame by frame, answers
+  questions, writes one brief and practice plan. `js/inbox.js`, `tools/inbox.mjs`.
+
 ## Now (Phase 1)
+- **Learn from the coach** (cv-engineer): use `tracking` and `fault_checks` in the private results to find the metrics that are wrong on
+  real swings, and fix or retire them. Value: S. Effort: S per round, once about 20 swings are in.
 - **Validate on real swings** (cv-engineer, golf-coach): run 3–5 of the owner's real videos (both angles), check key
   frames by eye, tune thresholds in `diagnose()`. Value: S, wrong faults waste practice. Effort: S.
 - **Host on GitHub Pages** so it installs on the phone. Value: T, usable at the range. Effort: S.
@@ -38,7 +44,6 @@ Value: strokes saved (S) or time saved (T). Effort: S/M/L.
 Phase 1 ideas:
 - **Arccos CSV import** from files the owner exports or requests from Arccos (no scraping). Effort: S.
 - **Face-on + down-the-line pairing** of the same swing (sync by audio/impact). Effort: L.
-- **AI coach chat** about a session (needs an API-key decision: on-device only today). Effort: M.
 
 Phase 2, coach + player (needs Gate 1 decision, see `docs/PRO-STRATEGY.md` §5):
 - Accounts and roles on a managed backend; share a swing (clip + metrics + LM data) to a coach; coach telestration

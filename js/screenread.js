@@ -11,7 +11,7 @@ export const FIELDS = [
 ].map(([key, words, col, row, dec]) => ({ key, words, col, row, dec }));
 const F = Object.fromEntries(FIELDS.map(f => [f.key, f]));
 export const SIGNED = new Set(['path', 'face', 'launchDir', 'faceToPath', 'sideSpin']);
-const RANGE = { height: [0, 80], carry: [0, 360], total: [0, 400], clubSpeed: [5, 150], launch: [-10, 75], attack: [-15, 15], spin: [0, 13000], ballSpeed: [3, 220],
+export const RANGE = { height: [0, 80], carry: [0, 360], total: [0, 400], clubSpeed: [5, 150], launch: [-10, 75], attack: [-15, 15], spin: [0, 13000], ballSpeed: [3, 220],
   smash: [0.3, 1.65], path: [-25, 25], face: [-25, 25], launchDir: [-30, 30], sideSpin: [-6000, 6000], faceToPath: [-30, 30] };
 
 // Edit distance, for OCR slips in labels (ANG. read as AN6, SPEED as SPEFD).

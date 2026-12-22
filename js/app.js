@@ -4,7 +4,7 @@ import * as store from './store.js';
 import * as imp from './imports.js';
 import * as repoSync from './sync.js';
 import * as gdrive from './drive.js';
-import * as claude from './claude.js';
+import * as inbox from './inbox.js';
 import * as screen from './screenread.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-b';
+export const VERSION = '2026.12.22-c';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -33,7 +33,7 @@ let driveCfg = null; // { clientId, folderId, folderName, token, exp, done:{file
 const CLUB_LIST = ['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'];
 let runLog = []; // what happened to each video in the last analysis (for "Copy details for Claude"); kept in kv lastRun
 let rxPending = []; // shot numbers read from videos of the RangeX screen, waiting for the user to check them (kv rxPending)
-let claudeCfg = null; // { key, on, used: { in, out, n } }: the owner's Anthropic API key for Claude reading the numbers and coaching (stays on this device, never in backups)
+let outbox = [], applied = {}, coachQA = [], brief = null, bayLog = []; // Claude coach: what was sent (kv outbox), results taken in (claudeApplied), questions, the latest brief, practice sessions done
 let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
@@ -49,7 +49,9 @@ async function boot() {
     rangeSessions = (await store.get('kv', 'range')) || [];
     syncCfg = (await store.get('kv', 'sync')) || null;
     driveCfg = (await store.get('kv', 'drive')) || null;
-    claudeCfg = (await store.get('kv', 'claude')) || null;
+    outbox = (await store.get('kv', 'outbox')) || []; applied = (await store.get('kv', 'claudeApplied')) || {};
+    coachQA = (await store.get('kv', 'coachQA')) || []; brief = (await store.get('kv', 'brief')) || null; bayLog = (await store.get('kv', 'bayLog')) || [];
+    store.del('kv', 'claude').catch(() => {}); // an API key saved by an earlier version: no longer used, so not kept
     rxPending = (await store.get('kv', 'rxPending')) || [];
     const lr = await store.get('kv', 'lastRun');
     if (lr?.videos?.length && Date.now() - lr.at < 3 * 86400000) { runLog = lr.videos; Object.assign(job, { title: 'Last analysis', text: new Date(lr.at).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ` · app ${lr.version}`, p: 1 }); }
@@ -73,6 +75,8 @@ async function boot() {
   ver.textContent = 'Swing Lab · version ' + VERSION; document.body.appendChild(ver);
   const net = () => { $('#netnote').textContent = navigator.onLine ? '' : 'Offline · still works'; };
   addEventListener('online', net); addEventListener('offline', net); net();
+  setTimeout(autoSync, 2500); setInterval(autoSync, 300000); addEventListener('online', autoSync);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) autoSync(); });
 }
 const saveKV = (k, v) => store.put('kv', v, k).catch(() => {});
 
@@ -279,30 +283,220 @@ function cancelRun() {
   paintJob();
 }
 
-// ---------------- Claude (opt-in) ----------------
-const claudeOn = () => !!(claudeCfg?.key && claudeCfg.on !== false);
-async function claudeUsed(u) {
-  if (!claudeCfg || !u) return;
-  const t = claudeCfg.used ||= { in: 0, out: 0, n: 0 };
-  t.in += u.in; t.out += u.out; t.n++; await saveKV('claude', claudeCfg);
+// ---------------- Claude coach, through the owner's data repo (no API key) ----------------
+// After each analysis the shots and swings go to inbox/ in the private data repo; a Claude session reads them and writes
+// results/results.json, which syncs back. Uses the owner's Claude subscription. Formats: js/inbox.js.
+const claudeOn = () => !!syncCfg?.token && settings.claude !== false;
+const saveOutbox = () => saveKV('outbox', outbox);
+const jpegOf = (src, max, q) => { // canvas, image or video frame -> base64 JPEG
+  const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height, k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  const u = c.toDataURL('image/jpeg', q); c.width = c.height = 0; return u.slice(u.indexOf(',') + 1);
+};
+// Queue one item. Swings and questions about a swing are only noted here (build: true): their pictures are made when they
+// are sent, from the stored video, so a closed app loses nothing.
+async function queueItem(kind, { body = null, ...meta }) {
+  const o = { id: `${kind}-${uid()}`, kind, at: Date.now(), ...meta, build: !body };
+  if (body) await store.put('kv', JSON.stringify({ v: 1, kind, at: new Date().toISOString(), app: VERSION, lang: i18n.lang, refs: meta.refs || {}, ...body }), 'ob:' + o.id);
+  outbox.push(o);
+  for (const x of outbox.splice(0, Math.max(0, outbox.length - 200))) store.del('kv', 'ob:' + x.id).catch(() => {});
+  await saveOutbox();
+  return o;
 }
-// Claude's reading of the screen -> the same shape as the on-device reader's. The fields Claude wasn't sure of are
-// marked unsure; a doubtful carry or speed sends the shot to the review card (as do numbers that fail the cross-checks).
-function rxFromClaude(r) {
-  const values = {};
-  for (const k of claude.SCREEN_KEYS) if (Number.isFinite(r.values[k])) values[k] = { v: r.values[k], sure: !r.unclear.includes(k) };
-  const club = screen.clubFromScreen(r.clubText);
-  return { values, frames: 1, club, clubSure: !!club, clubLikely: !!club, clubText: r.clubText, clubTexts: [r.clubText], by: 'claude',
-    metres: r.unit === 'yd' ? false : r.unit === 'm' ? true : undefined, needsCheck: ['carry', 'clubSpeed', 'ballSpeed'].some(k => r.unclear.includes(k)) };
+const queueShot = (lg, { images, reading, refs, name }) => { lg.asked = true; return queueItem('shot', { refs, name, body: { text: `One RangeX shot screen (${name}). Read every number and the club off the picture.`, reading, images } }); };
+// The swings of a run: both camera angles of one RangeX video travel together.
+async function queueSwings(ids) {
+  const seen = new Set();
+  for (const id of ids) {
+    const s = sessions.find(x => x.id === id); if (!s || seen.has(id) || !s.swings.some(w => !shot.isPractice(w))) continue;
+    const twin = twinOf(s), both = [s, twin].filter(Boolean).map(x => x.id); both.forEach(x => seen.add(x));
+    await queueItem('swing', { refs: { sessions: both } });
+  }
 }
-async function claudeScreen(src, lg) {
-  const r = await claude.readScreen(claudeCfg.key, claude.toJpeg(src));
-  await claudeUsed(r.usage);
-  lg.claude = { model: r.model, screen: r.screen, club: r.clubText, unit: r.unit, unclear: r.unclear, tokens: r.usage };
-  return { r, pic: 'data:image/jpeg;base64,' + claude.toJpeg(src, 520, 0.8) };
+// Frame sheets for one session: 12 moments of a swing in two pictures (cut to the golfer), then the tracking drawn on the key frames.
+async function swingSheets(s, tag) {
+  const out = [], real = s.swings.filter(w => !shot.isPractice(w)), good = real.filter(w => !w.lowConfidence), pool = good.length ? good : real;
+  const picks = pool.length > 1 && !s.sim ? [pool[0], pool[pool.length - 1]] : pool.slice(0, 1);
+  const sheet = (cells, cw, ch, cols) => { const c = document.createElement('canvas'); c.width = cw * cols; c.height = (ch + 26) * Math.ceil(cells.length / cols); const g = c.getContext('2d'); g.fillStyle = '#111'; g.fillRect(0, 0, c.width, c.height); g.font = '700 18px sans-serif'; g.fillStyle = '#fff'; return { c, g, at: i => [(i % cols) * cw, Math.floor(i / cols) * (ch + 26)] }; };
+  for (const w of picks) {
+    const clip = s.clips[w.clip], n = s.swings.indexOf(w) + 1, name = `${tag}${s.swings.length > 1 ? `, swing ${n}` : ''}`;
+    const file = liveClips.get(clip.key) || await store.get('videos', clip.videoKey || clip.key).catch(() => null);
+    let v = null;
+    if (file) try {
+      const { openVideo, closeVideo, seek } = await import('./pose.js');
+      v = await openVideo(file);
+      const W = v.videoWidth, H = v.videoHeight, follow = clip.crop?.length ? screen.cropFromKeys(clip.crop) : null;
+      let box = [0, 0, W, H];
+      if (!follow) { // the golfer's joints over the swing, with room for the club
+        const rec = await store.get('poses', clip.key).catch(() => null), fr = rec ? store.unpackFrames(rec.frames).slice(w.address, w.finish + 1).filter(Boolean) : [];
+        const xs = [], ys = []; for (const f of fr) for (let k = 0; k < 33; k++) if (f.p[k * 3 + 2] > 0.5) { xs.push(f.p[k * 3]); ys.push(f.p[k * 3 + 1]); }
+        if (xs.length) { const k = W / (clip.w || W), x0 = Math.min(...xs) * k, x1 = Math.max(...xs) * k, y0 = Math.min(...ys) * k, y1 = Math.max(...ys) * k, m = (y1 - y0) * 0.28;
+          const a = Math.max(0, x0 - m), b = Math.max(0, y0 - m); box = [a, b, Math.min(W, x1 + m) - a, Math.min(H, y1 + m * 0.5) - b]; }
+      }
+      const b0 = follow ? follow(w.address / clip.fps) : box, k = Math.min(440 / b0[2], 620 / b0[3]), cw = Math.round(b0[2] * k), ch = Math.round(b0[3] * k), plan = inbox.framePlan(w);
+      for (let part = 0; part < 2; part++) {
+        const six = plan.slice(part * 6, part * 6 + 6), S = sheet(six, cw, ch, 3);
+        for (let i = 0; i < six.length; i++) {
+          const t = (six[i].frame + 0.5) / clip.fps, [x, y] = S.at(i), b = follow ? follow(t) : box;
+          await seek(v, t); S.g.drawImage(v, b[0], b[1], b[2], b[3], x, y + 26, cw, ch); S.g.fillText(six[i].label, x + 6, y + 19);
+        }
+        out.push({ label: `${name}: ${part ? 'impact side of the downswing to the finish' : 'setup to the start of the downswing'}`, b64: jpegOf(S.c, 1568, 0.82) }); S.c.width = S.c.height = 0;
+      }
+      closeVideo(v); v = null;
+    } catch (e) { console.warn('frames', e); if (v) (await import('./pose.js')).closeVideo(v); }
+    const keys = ['address', 'top', 'impact', 'finish', 'path'].filter(k => w.shots?.[k]);
+    if (keys.length) {
+      const ims = await Promise.all(keys.map(k => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = w.shots[k]; }))), ok = ims.find(Boolean);
+      if (ok) { const cw = 300, ch = Math.round(300 * ok.naturalHeight / ok.naturalWidth), S = sheet(keys, cw, ch, keys.length); ims.forEach((im, i) => { const [x, y] = S.at(i); if (im) S.g.drawImage(im, x, y + 26, cw, ch); S.g.fillText(keys[i], x + 6, y + 19); }); out.push({ label: `${name}: the app's body tracking on the key frames, and the hand path (blue back, red down)`, b64: jpegOf(S.c, 1568, 0.82) }); }
+    }
+  }
+  return out;
+}
+async function buildItem(o) {
+  const s = sessions.find(x => x.id === o.refs?.sessions?.[0]); if (!s) return null;
+  const c = reportContext(s), images = await swingSheets(s, 'Angle 1');
+  if (c.twin) images.push(...await swingSheets(c.twin, 'Angle 2'));
+  return JSON.stringify({ v: 1, kind: o.kind, at: new Date(o.at).toISOString(), app: VERSION, lang: i18n.lang, refs: o.refs, question: o.question, text: coachText(s, c), images });
+}
+// The whole game for the coach's brief: refreshed whenever something is sent.
+function gameContext() {
+  const r2 = v => Number.isFinite(v) ? +v.toFixed(2) : undefined, { prios } = planData(), rep = practiceReport(rangeSessions, settings.handed);
+  const recent = {}; for (const r of rangeSessions.slice().sort((a, b) => b.date - a.date)) for (const x of r.shots) if ((recent[x.club] ||= []).length < 25) recent[x.club].push({ day: imp.dayKey(r.date), ...Object.fromEntries(['carry', 'total', 'side', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'launchDir', 'spin', 'attack', 'path', 'face', 'faceToPath'].map(k => [k, r2(x[k])]).filter(([, v]) => v !== undefined)) });
+  return { kind: 'context', at: new Date().toISOString(), lang: i18n.lang, handed: settings.handed, show_distances_in: U(), note: 'Distances here are yards, speeds mph, angles degrees; right is positive, left negative. Body numbers are 2D estimates in torso lengths (TL, about 50 cm).',
+    on_course_stats: stats, club_distances: clubs.filter(c => c.carry || c.total), app_priorities: prios.slice(0, 4).map(p => ({ fault: p.id, name: PLAIN[p.id] || FAULTS[p.id]?.name, why: p.why })),
+    swings: sessions.slice(0, 30).map(s => ({ date: isoOf(s.date), club: s.club, view: s.view, simulator: !!s.sim, swings: s.usableCount ?? s.swingCount, measures: Object.fromEntries(Object.keys(METRIC_INFO).filter(k => s.summary?.[k]).map(k => [k, r2(s.summary[k].mean)])), faults: inbox.liveFaults(s).map(f => ({ id: f.id, severity: r2(f.severity) })), coach: s.coach?.c && { headline: s.coach.c.headline, fix: s.coach.c.top_fix?.title, drill: s.coach.c.top_fix?.drill } })),
+    practice: { shots: rep.total, sessions: rep.sessions, by_club: rep.clubs.map(c => ({ club: c.club, n: c.n })), recent_shots: recent }, sessions_done: bayLog.slice(-20), questions: coachQA.slice(-10).map(q => ({ asked: q.q, answered: q.a })), last_brief: brief && { at: brief.at, headline: brief.headline, focus: brief.focus?.title } };
+}
+let sending = null;
+function sendOutbox() { return sending ||= sendAll().catch(e => console.error(e)).finally(() => { sending = null; }); }
+async function sendAll() {
+  if (!claudeOn() || !outbox.some(o => !o.sent)) return;
+  const put = async (path, text, msg) => { for (let i = 0; ; i++) { const r = await repoSync.putFile(syncCfg, path, text, msg); if (!r.error || i > 2 || !/busy/.test(r.error)) return r; await new Promise(f => setTimeout(f, 1500 * (i + 1))); } };
+  let n = 0;
+  for (const o of outbox.filter(o => !o.sent)) {
+    if (busy || !claudeOn()) break; // an analysis comes first; this goes on when it is done
+    const text = o.build ? await buildItem(o) : await store.get('kv', 'ob:' + o.id).then(x => x && JSON.stringify({ ...JSON.parse(x), refs: o.refs || {} })).catch(() => null); // refs may have grown since (the swings of the same video)
+    if (!text) { outbox = outbox.filter(x => x !== o); await saveOutbox(); continue; }
+    if (busy || !claudeOn()) break;
+    const r = await put(inbox.itemPath(o.id), text, `Swing Lab: ${o.kind}`);
+    if (!syncCfg) return;
+    if (r.error) { syncCfg.sendError = r.error; await saveKV('sync', syncCfg); if (n === 0) toast('Not sent to Claude yet: see Data & settings'); break; }
+    o.sent = Date.now(); n++; syncCfg.sendError = ''; await saveOutbox(); await saveKV('sync', syncCfg); store.del('kv', 'ob:' + o.id).catch(() => {});
+  }
+  if (n) { await put(inbox.CONTEXT_PATH, JSON.stringify(gameContext(), null, 1), 'Swing Lab: the whole game'); refreshCoach(true); }
+}
+// Take in what Claude wrote. Each result is applied once; the owner's own edits win (see inbox.applyShot).
+async function pullResults() {
+  if (!claudeOn()) return null;
+  const f = await repoSync.readFile(syncCfg, inbox.RESULTS_PATH);
+  if (f.error || f.missing) return null;
+  const d = inbox.parseResults(f.text); if (!d) return null;
+  let shots = 0, fixed = 0, swings = 0, answers = 0, newBrief = false; const touched = new Map();
+  for (const [id, x] of Object.entries(d.items).sort((a, b) => String(a[1].at).localeCompare(String(b[1].at)))) {
+    if (applied[id] === x.at || inbox.problems(x.kind, x.r).length) continue;
+    applied[id] = x.at; const refs = x.refs || {}, o = outbox.find(q => q.id === id); if (o) { o.sent ||= Date.now(); o.done = Date.now(); }
+    if (x.kind === 'shot') {
+      const club = imp.normClub(screen.clubFromScreen(x.r.club || '')), a = inbox.applyShot(rangeSessions, rxPending, x.r, refs, { club, uid });
+      rangeSessions = a.range; rxPending = a.pending; if (o) o.outcome = a.outcome;
+      if (a.shot) {
+        if (a.outcome !== 'skipped') shots++; if (a.corrected) fixed++;
+        for (const s of sessions) if (refs.sessions?.includes(s.id) && s.rx) { // the swing reports of the same video
+          const i = s.rx.findIndex(y => imp.shotId(y) === refs.rxId); if (i < 0) continue;
+          const yours = s.rx[i].clubBy === 'you' ? { club: s.rx[i].club, clubBy: 'you' } : null;
+          s.rx[i] = { ...a.shot, ...yours }; delete s.rx[i].checked;
+          if (!yours && s.rx.length === 1 && a.shot.club !== 'Unknown') { const p = s.name.split(' · '); if (p.length >= 2) { p[0] = a.shot.club; s.name = p.join(' · '); } s.club = listClubOf(a.shot.club); }
+          rescore(s); touched.set(s.id, s);
+        }
+      }
+    } else if (x.kind === 'swing' || (x.kind === 'question' && refs.qid)) {
+      if (x.kind === 'swing') for (const s of sessions) if (refs.sessions?.includes(s.id)) { s.coach = { at: Date.parse(x.at) || Date.now(), c: x.r }; touched.set(s.id, s); swings++; }
+      const q = refs.qid && coachQA.find(q => q.id === refs.qid); if (q && x.r.answer) { q.a = x.r.answer; q.done = Date.now(); answers++; }
+    }
+  }
+  if (d.brief && d.brief.at !== brief?.at) { brief = d.brief; newBrief = true; await saveKV('brief', brief); for (const o of outbox) if (o.kind === 'brief' && o.sent) o.done ||= Date.now(); }
+  for (const s of touched.values()) await store.put('sessions', s);
+  if (shots || Object.keys(d.items).length) { await saveKV('range', rangeSessions); await saveKV('rxPending', rxPending); await saveKV('coachQA', coachQA); await saveOutbox(); await saveKV('claudeApplied', applied = Object.fromEntries(Object.entries(applied).slice(-900))); }
+  return { shots, fixed, swings, answers, newBrief };
+}
+const resultMsg = r => !r ? '' : [r.shots && (r.fixed ? `Claude checked ${r.shots} shot${r.shots > 1 ? 's' : ''} and corrected ${r.fixed}` : `Claude checked ${r.shots} shot${r.shots > 1 ? 's' : ''}`), r.swings && 'New coach\'s read of your swing', r.answers && 'Your coach answered', r.newBrief && 'New plan from your coach'].filter(Boolean).join('. ');
+// Waiting work is looked for every 10 minutes while the app is open, and whenever it is opened again.
+async function autoSync() {
+  if (!syncCfg?.token || busy || document.hidden) return;
+  sendOutbox();
+  const waits = outbox.some(o => o.sent && !o.done);
+  if (Date.now() - (syncCfg.tried || 0) < (waits ? 240000 : 1800000)) return;
+  const m = await syncNow(), t = resultMsg(m.coach); if (t) { toast(t); refreshCoach(); }
+}
+// Redraw the open screen after news from Claude, but never under someone's fingers.
+function refreshCoach(sentOnly) {
+  const h = location.hash.slice(1) || 'analyze', el = document.activeElement;
+  if (busy || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) || view.querySelector('video')?.paused === false) return;
+  const y = scrollY, back = () => scrollTo(0, y);
+  if (h.startsWith('session-')) { const s = sessions.find(x => x.id === h.slice(8)); if (!s || !$('#coachCard') || (sentOnly && s.coach?.c)) return; if (s.coach?.c) renderSession(s.id).then(back); else { $('#coachCard').outerHTML = coachCard(s); wireCoach(s); } }
+  else if (h === 'plan') { renderPlan(); back(); } else if (h === 'practice') { renderPractice(true); back(); } else if (h === 'analyze') drawRx();
+}
+const itemsFor = s => outbox.filter(o => o.refs?.sessions?.includes(s.id) && (o.kind === 'swing' || o.kind === 'question') && !o.done);
+const waitText = o => o.sent ? 'Claude has it. The answer comes back here by itself, usually within an hour or two.' : syncCfg?.sendError ? syncCfg.sendError : 'Getting ready to send to Claude…';
+const askBox = (label, ph) => `<div class="ask"><label class="f">${label}<textarea id="askT" rows="2" maxlength="600" placeholder="${ph}"></textarea></label><button class="btn small" id="askGo">Send question</button></div>`;
+const qaHTML = list => list.map(q => `<div class="qa"><p><b>${esc(q.q)}</b></p>${q.a ? `<p>${esc(q.a)}</p>` : '<p class="muted small">Waiting for Claude</p>'}</div>`).join('');
+function wireAsk(s) {
+  $('#askGo')?.addEventListener('click', async () => {
+    const q = $('#askT').value.trim(); if (!q) return;
+    const rec = { id: uid(), q, at: Date.now(), ...(s ? { sid: s.id } : {}) }; coachQA.push(rec); coachQA = coachQA.slice(-60); await saveKV('coachQA', coachQA);
+    if (s) await queueItem('question', { question: q, refs: { sessions: [s.id, twinOf(s)?.id].filter(Boolean), qid: rec.id } });
+    else await queueItem('question', { refs: { qid: rec.id }, body: { question: q, text: 'A question about the whole game: read context.json first.' } });
+    toast('Question sent to your coach'); $('#askT').value = ''; document.activeElement?.blur(); sendOutbox(); refreshCoach();
+  });
+}
+function coachCard(s) {
+  const c = s.coach?.c, wait = itemsFor(s), mine = coachQA.filter(q => q.sid === s.id || q.sid === twinOf(s)?.id);
+  if (!c && !claudeOn()) return '';
+  if (!c) return `<section class="card coach" id="coachCard"><p class="eyebrow">Claude coach</p>${wait.length ? `<p>${esc(waitText(wait[0]))}</p>` : `<p>Claude looks at this swing frame by frame with its numbers, and writes what to change.</p><button class="btn" id="coachGo">Send to Claude coach</button>`}</section>`;
+  const t = c.top_fix || {}, f = FAULTS[t.fault], anims = f && anim.hasFaultAnim(t.fault) ? `<div class="anim" data-anim="fault:${esc(t.fault)}"></div>` : '';
+  const no = (c.fault_checks || []).filter(x => x.verdict === 'disagree' && FAULTS[x.id]);
+  return `<section class="card dothis" id="coachCard"><p class="eyebrow">Claude coach · do this now</p><h2>${esc(t.title)}</h2><p class="sub">${esc(c.headline)}</p>
+    <p>${esc(c.what_happened)}</p>${anims}
+    <div class="do"><b>Why this first</b><p>${esc(t.why)}</p></div><div class="do"><b>Feel</b><p>${esc(t.feel)}</p></div>
+    <div class="do"><b>Drill</b><p>${esc(t.drill)}</p><p><b>${esc(t.reps)}</b></p></div><div class="do"><b>You've fixed it when</b><p>${esc(t.check)}</p></div>
+    ${c.good?.length ? `<div class="do"><b>What's working</b><ul>${c.good.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${c.also?.length || no.length || c.caveats || c.tracking?.ok === false ? `<details class="more"><summary>More from your coach</summary>${c.also?.length ? `<ul>${c.also.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${no.length ? `<p class="small"><b>Flagged by the app, not seen by Claude:</b></p><ul class="small">${no.map(x => `<li><span>${esc(PLAIN[x.id] || FAULTS[x.id].name)}</span>: <span>${esc(x.why)}</span></li>`).join('')}</ul>` : ''}
+      ${c.tracking?.ok === false ? `<p class="small"><b>The body tracking slipped on this swing:</b> <span>${esc(c.tracking.note)}</span></p>` : ''}${c.caveats ? `<p class="small">${esc(c.caveats)}</p>` : ''}</details>` : ''}
+    <p class="small why"><span>Claude looked at the frames from ${twinOf(s) ? 'both angles' : 'this angle'}</span> · <span>${esc(fmtDate(s.coach.at))}</span></p></section>
+  <section class="card"><h3>Ask about this swing</h3>${qaHTML(mine)}${claudeOn() ? askBox('Your question', 'Why do I lose it right?') : ''}</section>`;
+}
+function wireCoach(s) {
+  $('#coachGo')?.addEventListener('click', async e => { e.currentTarget.disabled = true; await queueSwings([s.id]); $('#coachCard').outerHTML = coachCard(s); sendOutbox(); });
+  wireAsk(s);
+}
+// My game: the coach's brief over everything (swings, practice, on-course stats).
+function briefCard() {
+  if (!claudeOn() && !brief) return '';
+  const asked = outbox.find(o => o.kind === 'brief' && !o.done), again = claudeOn() ? (asked ? `<p class="muted small">${esc(waitText(asked))}</p>` : `<button class="btn small" id="briefGo">${brief ? 'Ask for a new plan' : 'Ask Claude for my plan'}</button>`) : '';
+  if (!brief) return `<section class="card coach"><p class="eyebrow">Your coach</p><h2>One plan from everything</h2><p>Claude reads your swings, practice shots and on-course stats together, and writes what to work on and three practice sessions.</p>${again}</section>`;
+  return `<section class="card dothis"><p class="eyebrow"><span>Your coach</span> · <span>${esc(fmtDate(Date.parse(brief.at)))}</span></p><h2>${esc(brief.headline)}</h2><p>${esc(brief.read)}</p>
+    <div class="do"><b>Focus: ${esc(brief.focus.title)}</b><p>${esc(brief.focus.why)}</p></div>
+    ${brief.improving?.length ? `<div class="do"><b>Getting better</b><ul>${brief.improving.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${brief.watch?.length ? `<div class="do"><b>Keep an eye on</b><ul>${brief.watch.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    ${brief.next_upload ? `<div class="do"><b>Film next</b><p>${esc(brief.next_upload)}</p></div>` : ''}${again}</section>`;
+}
+const askCoachCard = () => claudeOn() ? `<section class="card"><h3>Ask your coach</h3>${qaHTML(coachQA.filter(q => !q.sid).slice(-5))}${askBox('Anything about your game', 'What should I warm up with before a round?')}</section>` : '';
+const claudePlan = () => brief && Date.now() - Date.parse(brief.at) < 30 * 86400000 ? inbox.briefPlan(brief) : null;
+// What went to Claude, for Data & settings.
+function claudeStatus() {
+  const n = outbox.filter(o => !o.sent).length, w = outbox.filter(o => o.sent && !o.done).length, d = outbox.filter(o => o.done).length;
+  return `<p class="muted small"><span>${n} to send</span> · <span>${w} with Claude</span> · <span>${d} done</span></p>${syncCfg?.sendError ? `<p class="qfb bad">${esc(syncCfg.sendError)}</p>` : ''}`;
 }
 
+// One analysis, then its shots and swings go to Claude in the background.
 async function run(files, opts = {}) {
+  if (!busy && sending) { const s = sending; $('#job') && toast('Finishing the last upload…'); await Promise.race([s, new Promise(r => setTimeout(r, 20000))]); }
+  const had = new Set(sessions.map(s => s.id)), res = await analyseFiles(files, opts);
+  if (res !== 'busy' && claudeOn()) { await queueSwings(sessions.filter(s => !had.has(s.id)).map(s => s.id)); if (!opts.stay) sendOutbox(); }
+  return res;
+}
+async function analyseFiles(files, opts = {}) {
   if (!opts.keepLog) runLog = [];
   const club = opts.club || settings.club;
   if (busy) { paintJob(); $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); toast('An analysis is still running. Cancel it to start a new one.'); return 'busy'; }
@@ -330,7 +524,7 @@ async function run(files, opts = {}) {
   const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
   // The numbers read off the RangeX screen (a video or a photo) -> Practice, or the review card when they don't add up.
-  async function keepShot(rx, file, when, lg) {
+  async function keepShot(rx, file, when, lg, images = null) {
     const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
     // the club: read off the screen ("Wedge 56 (S)") when two or more frames agree; else the club picked for the video
     // (a wedge's loft then comes from the review card, remembered)
@@ -343,16 +537,20 @@ async function run(files, opts = {}) {
     lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? (rx.clubSure ? 'screen' : 'screen, one clear read') : 'picked';
     if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
     // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
-    let shotRec = null;
+    let shotRec = null, refs = null;
     const metres = rx.metres ?? settings.rxMetres !== false;
     if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size && !rx.needsCheck) {
       shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres, date: imp.dayKey(when) });
       const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
       rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
+      refs = { shotId: imp.shotId(shotRec) };
     } else {
-      rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+      refs = { pendingId: uid() };
+      rxPending.push({ id: refs.pendingId, asked: !!images, name: file.name, date: when, club: shotClub, metres, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
       await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
     }
+    if (images) await queueShot(lg, { images, name: file.name || 'photo', reading: { club: fromScreen || '', clubText: rx.clubTexts, unit: metres ? 'm' : 'yd', values: vals },
+      refs: { ...refs, club: shotClub, date: imp.dayKey(when), rxId: imp.shotId(screen.toShot(vals, { club: shotClub, metres })) } });
     return { shotRec, shotClub, listClub, vals };
   }
   try {
@@ -372,28 +570,20 @@ async function run(files, opts = {}) {
         status('Reading the shot numbers…');
         let rx = null, canvas = null;
         try { canvas = await screen.pictureCanvas(file); } catch (e) { lg.error = String(e && e.message || e); }
-        if (canvas && claudeOn()) { // Claude reads the picture; the on-device reader only if Claude can't be reached
-          const colours = screen.screenColours(canvas);
-          if (colours.yes) {
-            status('Claude is reading the shot numbers…');
-            try {
-              const { r, pic } = await claudeScreen(canvas, lg);
-              rx = r.screen ? { ...rxFromClaude(r), colours, pic } : { none: true, colours: { ...colours, yes: false, claude: 'not a shot screen' } };
-            } catch (e) { lg.claudeError = e.message; }
-          } else rx = { none: true, colours };
-          if (!live()) return 'cancelled';
-        }
+        const images = canvas && claudeOn() ? [{ label: 'the shot screen', b64: jpegOf(canvas, 1920, 0.88) }] : null; // Claude checks the numbers later
         if (canvas && !rx) {
           try { rx = await screen.readImage(file, { hint: settings.rxPhoto, shape: settings.rxGrid, canvas }); }
           catch (e) { if (e && e.name === 'AbortError') throw e; lg.error = String(e && e.message || e); }
         }
         if (!live()) return 'cancelled';
         if (rx) { lg.screen = rx.colours; lg.read = rx.tries; }
-        if (rx?.none) { lg.kind = rx.colours?.yes ? 'screen' : 'not RangeX'; lg.rx = rx.colours?.yes ? 'shot panel not readable' : undefined; continue; }
+        if (rx?.none) { lg.kind = rx.colours?.yes ? 'screen' : 'not RangeX'; lg.rx = rx.colours?.yes ? 'shot panel not readable' : undefined;
+          if (rx.colours?.yes && images) { const when = files[ci].date || file.lastModified || Date.now(); await queueShot(lg, { images, name: file.name || 'photo', reading: null, refs: { fresh: true, club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(when) } }); }
+          continue; }
         if (!rx) continue;
         if (rx.panel) { settings.rxPhoto = rx.panel; saveKV('settings', settings); } // photos are framed apart from videos
-        lg.rx = { by: rx.by || 'phone', clubPic: rx.clubPic, frames: 1, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely };
-        const { shotRec } = await keepShot(rx, file, files[ci].date || file.lastModified || Date.now(), lg);
+        lg.rx = { clubPic: rx.clubPic, frames: 1, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely };
+        const { shotRec } = await keepShot(rx, file, files[ci].date || file.lastModified || Date.now(), lg, images);
         if (shotRec) lg.shotNums = { club: shotRec.club, carry: shotRec.carry, clubSpeed: shotRec.clubSpeed };
         if (!files.slice(ci + 1).some(f => f.photo || gdrive.isPhoto(f))) await screen.stopEngine(); // free the text reader before any body tracking
         continue;
@@ -412,25 +602,24 @@ async function run(files, opts = {}) {
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely, speed: rx.speed } : 'shot panel not readable';
         if (rx?.panel) { settings.rxPanel = rx.panel; if (rx.gridShape) settings.rxGrid = rx.gridShape; saveKV('settings', settings); } // next video: look there first, with the grid's shape
-        if (claudeOn()) { // Claude reads the numbers and the club off one clear frame; the phone's reading still places the replays
-          status('Claude is reading the shot numbers…');
-          try {
-            await seek(v, rx?.tries?.find(x => x.ok)?.t ?? (v.duration || 0) * 0.5);
-            const { r, pic } = await claudeScreen(v, lg);
-            if (r.screen) {
-              const c = rxFromClaude(r);
-              rx = rx ? { ...rx, values: c.values, club: c.club || rx.club, clubSure: c.club ? true : rx.clubSure, clubLikely: c.club ? true : rx.clubLikely, metres: c.metres, needsCheck: c.needsCheck, by: 'claude' } : { ...c, pic, track: [], speed: 4 };
-              lg.rx = { by: 'claude', ...(typeof lg.rx === 'object' ? lg.rx : {}), numbers: Object.keys(c.values).length, club: rx.club, sure: rx.clubSure };
-            }
-          } catch (e) { if (e && e.name === 'AbortError') throw e; lg.claudeError = e.message; }
+        const sure = scr.at.every(a => a[1] > 0.12 && a[2] > 0.01);
+        let images = null;
+        if (claudeOn() && (rx || sure)) { // two clear stills of the screen for Claude to check the numbers against
+          const ok = (rx?.tries || lg.read || []).filter(x => x.ok).map(x => x.t), d = v.duration || 0;
+          const ts = [ok[0] ?? d * 0.5, ok.length > 1 ? ok[ok.length - 1] : d * 0.8]; images = [];
+          for (const t of ts) { await seek(v, t); images.push({ label: `the shot screen at ${t.toFixed(1)} s`, b64: jpegOf(v, 1920, 0.85) }); }
           if (!live()) { closeVideo(v); return 'cancelled'; }
         }
         // clearly the RangeX screen but unreadable: tracking a body over the whole video would only find the small
         // golfer in the replay and judge a wrong swing, so stop here and say so
-        if (!rx && scr.at.every(a => a[1] > 0.12 && a[2] > 0.01)) { lg.kind = 'screen'; closeVideo(v); continue; }
+        if (!rx && sure) {
+          lg.kind = 'screen'; closeVideo(v);
+          if (images) await queueShot(lg, { images, name: file.name || 'video', reading: null, refs: { fresh: true, club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(files[ci].date || file.lastModified || Date.now()) } });
+          continue;
+        }
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
-          const { shotRec, shotClub, listClub, vals } = await keepShot(rx, file, when, lg);
+          const { shotRec, shotClub, listClub, vals } = await keepShot(rx, file, when, lg, images);
           // the swing itself, from RangeX's two replays on the screen (filmed at x1:4, so time runs 4x slower)
           let videoKey = null;
           for (const pane of ['back', 'front']) {
@@ -450,6 +639,7 @@ async function run(files, opts = {}) {
             const S = simSess[ci + '|' + view] ||= { id: uid(), date: when, name: `${shotClub || club} · ${new Date(when).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })} · RangeX`, club: listClub, handed: settings.handed, clips: [], swings: [], view, rejected: [], sim: true, rx: [] };
             const ck = S.clips.length, key = `${S.id}:${ck}`;
             (lg.reports ||= []).push(S.id);
+            const sent = images && outbox[outbox.length - 1]; if (sent?.kind === 'shot') { sent.refs.sessions = [...(sent.refs.sessions || []), S.id]; }
             liveClips.set(key, file);
             if (settings.saveVideo && !videoKey) { await store.put('videos', file, key).catch(() => toast('Not enough space to keep the video.')); videoKey = key; }
             S.clips.push({ key, videoKey: videoKey || key, name: file.name, fps: tr.fps, timeScale: rx.speed, w: tr.width, h: tr.height, duration: tr.duration, view, pane, crop: crop.keys });
@@ -527,7 +717,10 @@ async function run(files, opts = {}) {
     let simLast = null;
     for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
     if (simLast || savedShots) sessions.sort((a, b) => b.date - a.date);
-    const photoShots = runLog.some(x => x.photo && x.shot);
+    const photoShots = runLog.some(x => x.photo && x.shot), asked = runLog.filter(x => x.asked && !x.shot).length;
+    if (!session.swings.length && !simLast && !readShots && !savedShots && !photoShots && asked) {
+      setT('Sent to Claude to read'); status('This phone couldn\'t read the numbers, so Claude will read them from the picture. They appear in Practice by themselves.', 1); doneUI(false); busy = null; return 'read';
+    }
     if (!session.swings.length && (simLast || readShots || savedShots || photoShots)) {
       const nSim = new Set(Object.keys(simSess).map(k => k.split('|')[0])).size;
       const parts = [nSim > 1 && `${nSim} RangeX videos analysed, each with its own report (see Progress).`, clubNotes.length && `Club read from the screen: ${clubNotes.join(', ')}.`, savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
@@ -658,25 +851,27 @@ function rescore(session) {
     usableCount: usable.length, practiceCount: session.swings.length - real.length });
 }
 
-// ---------------- Claude coach (opt-in) ----------------
-function coachHTML(c) {
-  const t = c.top_fix || {};
-  return `<p class="eyebrow">Claude coach</p><h2>${esc(c.headline)}</h2><p>${esc(c.what_happened)}</p>
-    <div class="dline"><b>Fix</b><p>${esc(t.title)}. ${esc(t.why)}</p></div>
-    <div class="dline"><b>Feel</b><p>${esc(t.feel)}</p></div>
-    <div class="dline"><b>Drill</b><p>${esc(t.drill)}${t.reps ? ` (${esc(t.reps)})` : ''}</p></div>
-    <div class="dline"><b>You've fixed it when</b><p>${esc(t.check)}</p></div>
-    ${(c.also || []).length ? `<details><summary>Also</summary><ul>${c.also.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
-    ${c.agree_with_app ? `<p class="muted small">${esc(c.agree_with_app)}</p>` : ''}${c.caveats ? `<p class="muted small">${esc(c.caveats)}</p>` : ''}`;
+// ---------------- One swing in context ----------------
+const twinOf = s => s.sim ? sessions.find(x => x.sim && x !== s && x.view !== s.view && Math.abs(x.date - s.date) < 2000 && x.clips[0]?.name === s.clips[0]?.name) || null : null;
+// The ball numbers, the other camera angle and the priorities that belong to a session (faults Claude ruled out left out).
+function reportContext(s) {
+  const live = inbox.liveFaults(s);
+  // simulator sessions: the ball numbers from the same video, read together with the faults from both replays
+  const twin = twinOf(s);
+  const ball = s.sim && s.rx?.length ? avgShot(s.rx) : null;
+  // full swing or chip: the hand height at the top from either angle; the golfer's usual speed with this club from Practice
+  const tops = [s, twin].filter(Boolean).map(x => x.summary?.hand_height_top?.mean).filter(Number.isFinite);
+  const speeds = ball ? rangeSessions.flatMap(r => r.shots).filter(x => x.club === ball.club && Number.isFinite(x.clubSpeed)).map(x => x.clubSpeed).sort((a, b) => a - b) : [];
+  const usualSpeed = speeds.length >= 5 ? speeds[speeds.length >> 1] : undefined;
+  const simNotes = ball ? simInsights({ shot: ball, faults: [...live, ...(twin ? inbox.liveFaults(twin) : [])], views: [s.view, twin?.view].filter(Boolean), club: ball.club, handed: s.handed, handTop: tops.length ? Math.max(...tops) : undefined, usualSpeed }) : [];
+  const boosts = { ...practiceInsights(rangeSessions, s.handed).boosts };
+  for (const n of simNotes) if (n.fault && n.tone === 'work' && live.some(f => f.id === n.fault)) { const b = boosts[n.fault] = { score: (boosts[n.fault]?.score || 0) + 2, why: [...(boosts[n.fault]?.why || [])] }; b.why.push(`RangeX: ${n.title.toLowerCase()}`); }
+  const prios = applyPractice(priorities(live, stats, s.handed), boosts);
+  return { twin, ball, simNotes, prios, usualSpeed };
 }
-function coachCard(s) {
-  if (s.coach?.c) return `<section class="card coach" id="coachCard">${coachHTML(s.coach.c)}<p class="muted small">${esc(fmtDate(s.coach.at))}${claudeOn() ? ' · <button class="linkbtn" id="coachGo">Ask again</button>' : ''}</p></section>`;
-  if (claudeOn()) return `<section class="card coach" id="coachCard"><h3>Want a second opinion?</h3><p class="muted small">Claude looks at this swing's ${s.sim ? 'key frames, numbers and ball data' : 'key frames and numbers'} and writes a coach's read (about 5 to 10 cents).</p><button class="btn" id="coachGo">Ask Claude coach</button><div id="coachOut"></div></section>`;
-  return '';
-}
-// The session in words and numbers for the coach, plus the key frames of the clearest swing from each angle.
-function coachPayload(s, twin, ball, prios, simNotes, usualSpeed) {
-  const lines = [], frames = [];
+// The session in words and numbers for the coach.
+function coachText(s, { twin, ball, prios, simNotes, usualSpeed }) {
+  const lines = [];
   const one = (x, tag) => {
     const S = x.summary || {};
     lines.push(`${tag} (${x.view === 'fo' ? 'face on' : 'down the line'}), ${x.usableCount ?? x.swingCount} swing(s) averaged${x.sim ? ', measured from the simulator\'s replay filmed off its screen' : ''}:`);
@@ -685,9 +880,7 @@ function coachPayload(s, twin, ball, prios, simNotes, usualSpeed) {
       const info = METRIC_INFO[k];
       lines.push(`- ${info.label}: ${fmtMetric(k, S[k].mean)}${S[k].n > 1 ? ` (varies ±${fmtMetric(k, S[k].std).replace(/^-/, '')})` : ''}${info.good ? `; target ${info.good[0]} to ${info.good[1]}${info.unit || ''}` : ''}`);
     }
-    if ((x.faults || []).length) lines.push(`Faults the app flagged: ${x.faults.map(f => `${PLAIN[f.id] || FAULTS[f.id]?.name || f.id} (severity ${f.severity})`).join('; ')}`);
-    const w = x.swings.find(w => w.shots?.top && !shot.isPractice(w)) || x.swings.find(w => w.shots?.top);
-    if (w) for (const k of ['address', 'top', 'impact', 'finish', 'path']) if (w.shots[k]) frames.push({ label: `${tag}, ${k === 'path' ? 'hand path (blue backswing, red downswing; estimated)' : k}:`, b64: w.shots[k] });
+    if ((x.faults || []).length) lines.push(`Faults the app flagged: ${x.faults.map(f => `${PLAIN[f.id] || FAULTS[f.id]?.name || f.id} [${f.id}] (severity ${f.severity}; ${f.evidence || ''})`).join('; ')}`);
   };
   lines.push(`Golfer: ${s.handed === 'left' ? 'left' : 'right'}-handed, club ${ball?.club || s.club}. Distances in ${U() === 'm' ? 'metres' : 'yards'}. Torso length (TL) is about 50 cm.`);
   one(s, 'Angle 1'); if (twin) one(twin, 'Angle 2');
@@ -699,42 +892,14 @@ function coachPayload(s, twin, ball, prios, simNotes, usualSpeed) {
     if (usualSpeed) lines.push(`The golfer's usual club speed with this club: ${usualSpeed} mph.`);
     if (simNotes?.length) lines.push(`The app's ball-and-body notes: ${simNotes.map(n => n.title).join('; ')}.`);
   }
-  lines.push(`Write your coach's read of this swing${i18n.lang === 'ko' ? ', in Korean' : i18n.lang === 'zh' ? ', in Simplified Chinese' : ''}.`);
-  return { text: lines.join('\n'), frames };
-}
-function wireCoach(s, payload) {
-  const b = $('#coachGo'); if (!b) return;
-  b.addEventListener('click', async () => {
-    b.disabled = true; b.textContent = 'Claude is looking at your swing…';
-    try {
-      const r = await claude.coachSwing(claudeCfg.key, payload());
-      await claudeUsed(r.usage);
-      s.coach = { at: Date.now(), model: r.model, c: r.coach };
-      await store.put('sessions', s);
-      $('#coachCard').outerHTML = coachCard(s);
-      wireCoach(s, payload);
-    } catch (e) {
-      b.disabled = false; b.textContent = 'Ask Claude coach';
-      const out = $('#coachOut') || $('#coachCard'); out.insertAdjacentHTML('beforeend', `<p class="qfb bad">${esc(e.message)}</p>`);
-    }
-  });
+  return lines.join('\n');
 }
 
 async function renderSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
   const prev = sessions.find(x => x.view === s.view && x.date < s.date);
-  // simulator sessions: the ball numbers from the same video, read together with the faults from both replays
-  const twin = s.sim ? sessions.find(x => x.sim && x !== s && x.view !== s.view && Math.abs(x.date - s.date) < 2000 && x.clips[0]?.name === s.clips[0]?.name) : null;
-  const ball = s.sim && s.rx?.length ? avgShot(s.rx) : null;
-  // full swing or chip: the hand height at the top from either angle; the golfer's usual speed with this club from Practice
-  const tops = [s, twin].filter(Boolean).map(x => x.summary?.hand_height_top?.mean).filter(Number.isFinite);
-  const speeds = ball ? rangeSessions.flatMap(r => r.shots).filter(x => x.club === ball.club && Number.isFinite(x.clubSpeed)).map(x => x.clubSpeed).sort((a, b) => a - b) : [];
-  const usualSpeed = speeds.length >= 5 ? speeds[speeds.length >> 1] : undefined;
-  const simNotes = ball ? simInsights({ shot: ball, faults: [...s.faults, ...(twin?.faults || [])], views: [s.view, twin?.view].filter(Boolean), club: ball.club, handed: s.handed, handTop: tops.length ? Math.max(...tops) : undefined, usualSpeed }) : [];
-  const boosts = { ...practiceInsights(rangeSessions, s.handed).boosts };
-  for (const n of simNotes) if (n.fault && n.tone === 'work' && s.faults.some(f => f.id === n.fault)) { const b = boosts[n.fault] = { score: (boosts[n.fault]?.score || 0) + 2, why: [...(boosts[n.fault]?.why || [])] }; b.why.push(`RangeX: ${n.title.toLowerCase()}`); }
-  const prios = applyPractice(priorities(s.faults, stats, s.handed), boosts);
+  const { twin, ball, simNotes, prios } = reportContext(s);
   const top = prios[0];
   const S = s.summary;
   const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
@@ -761,10 +926,11 @@ async function renderSession(id) {
     <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'}${s.clips.length > 1 ? ` · ${s.clips.length} videos` : ''}</span></p>
   </header>
   ${ball ? simStory(ball, top, s) : ''}
-  ${top ? doThisCard(top, S, simNotes, s)
-    : '<section class="card dothis"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
+  ${s.coach?.c ? coachCard(s) : ''}
+  ${top ? s.coach?.c ? `<details class="card fold"><summary><div><h3>The app's own measurement</h3><span class="muted">${esc(PLAIN[top.id] || FAULTS[top.id]?.name)}</span></div></summary>${doThisCard(top, S, simNotes, s)}</details>` : doThisCard(top, S, simNotes, s)
+    : s.coach?.c ? '' : '<section class="card dothis"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
 
-  ${coachCard(s)}
+  ${s.coach?.c ? '' : coachCard(s)}
 
   ${ball ? simCard(ball, simNotes, s, twin) : ''}
 
@@ -807,7 +973,7 @@ async function renderSession(id) {
     $('#strip').innerHTML = ['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k} position" src="${rep.shots[k]}"><figcaption>${k[0].toUpperCase() + k.slice(1)}</figcaption></figure>`).join('');
     $('#paths').innerHTML = best.map((w, i) => `<figure><img alt="hand path swing ${i + 1}" src="${w.shots.path}"><figcaption>Swing ${s.swings.indexOf(w) + 1}</figcaption></figure>`).join('');
   }
-  wireCoach(s, () => coachPayload(s, twin, ball, prios, simNotes, usualSpeed));
+  wireCoach(s);
   // per-swing chart
   const chartKeys = ['tempo', 'downswing_s', 'backswing_s', 'spine_loss_impact', 'pelvis_to_ball', 'path_offset', 'head_down_impact', 'hip_sway_top', 'hip_slide_impact', 'lead_arm_top'].filter(k => S[k]);
   let ck = chartKeys[0];
@@ -894,8 +1060,8 @@ async function fixSimClub(list, club) {
   const nc = imp.normClub(club);
   if (!nc) return;
   for (const S of list) {
-    for (const m of rangeMatches(S.rx)) m.shot.club = nc;
-    for (const x of S.rx || []) x.club = nc;
+    for (const m of rangeMatches(S.rx)) { m.shot.club = nc; m.shot.clubBy = 'you'; }
+    for (const x of S.rx || []) { x.club = nc; x.clubBy = 'you'; }
     const parts = S.name.split(' · '); if (parts.length >= 2) { parts[0] = nc; S.name = parts.join(' · '); }
     S.club = listClubOf(nc); rescore(S); await store.put('sessions', S);
   }
@@ -908,11 +1074,11 @@ function simStory(b, top, s) {
   const path = !fin(p) ? '' : Math.abs(p) < 1.5 ? 'the path was about square' : p > 0 ? `the path was ${Math.abs(p).toFixed(1)}° in-to-out` : `the path was ${Math.abs(p).toFixed(1)}° out-to-in`;
   const face = !fin(ftp) ? '' : Math.abs(ftp) < 1.5 ? 'the face square to it, so it flew fairly straight' : ftp > 0 ? `the face ${Math.abs(ftp).toFixed(1)}° open to it, so it curved ${s.handed === 'left' ? 'left' : 'right'}` : `the face ${Math.abs(ftp).toFixed(1)}° closed to it, so it curved ${s.handed === 'left' ? 'right' : 'left'}`;
   const ball = [path, face].filter(Boolean).join(', with ');
-  const body = top ? `${PLAIN[top.id] || FAULTS[top.id]?.name}${top.severity > 0.5 ? '' : ' (a little)'}` : 'no major fault on this angle';
+  const body = s.coach?.c ? String(s.coach.c.headline).replace(/\.$/, '') : top ? `${PLAIN[top.id] || FAULTS[top.id]?.name}${top.severity > 0.5 ? '' : ' (a little)'}` : 'no major fault on this angle';
   const big = (label, val) => `<div><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
   return `<section class="card story"><p class="eyebrow">RangeX · ${esc(b.club)}${b.n > 1 ? ` · ${b.n} shots` : ''}</p>
     <p class="st"><b class="ball">Ball:</b> ${esc(ball ? ball[0].toUpperCase() + ball.slice(1) : 'no path or face reading')}.</p>
-    <p class="st"><b class="body">Body:</b> ${esc(body)}.${top ? ' <span>Fix the body first (below): the ball numbers are how you\'ll know it worked.</span>' : ''}</p>
+    <p class="st"><b class="body">Body:</b> ${esc(body)}.${top || s.coach?.c ? ' <span>Fix the body first (below): the ball numbers are how you\'ll know it worked.</span>' : ''}</p>
     <div class="big3">${big('Carry', fin(b.carry) ? dist(b.carry) + ' ' + U() : '–')}${big('Club path', lrTxt(b.path))}${big('Face to path', lrTxt(b.faceToPath))}</div></section>`;
 }
 function simCard(b, notes, s, twin) {
@@ -1045,7 +1211,7 @@ function renderProgress() {
 const latestVideoFaults = () => {
   const latest = ['dtl', 'fo'].map(v => sessions.find(s => s.view === v)).filter(Boolean);
   const faults = [];
-  for (const s of latest) for (const f of s.faults) if (!faults.some(x => x.id === f.id)) faults.push(f);
+  for (const s of latest) for (const f of inbox.liveFaults(s)) if (!faults.some(x => x.id === f.id)) faults.push(f);
   return { latest, faults };
 };
 const SRC = { course: 'On course', range: 'Practice', video: 'Swing video' };
@@ -1055,10 +1221,10 @@ function planData() {
   const { latest, faults } = latestVideoFaults();
   const practice = practiceInsights(rangeSessions, settings.handed);
   const prios = applyPractice(priorities(faults, stats, settings.handed), practice.boosts);
-  return { latest, faults, practice, prios, plan: practicePlan(prios, stats, 3) };
+  return { latest, faults, practice, prios, plan: claudePlan() || practicePlan(prios, stats, 3), byClaude: !!claudePlan() };
 }
 function renderPlan() {
-  const { latest, faults, practice, prios, plan } = planData();
+  const { latest, faults, practice, prios, plan, byClaude } = planData();
   const rep = practiceReport(rangeSessions, settings.handed, { last: 5 });
   const V = gameVerdict({ stats, faults, FAULTS, practice: rep, clubs, handed: settings.handed, video: { sessions: sessions.length, latest: sessions[0]?.date } });
   const notes = courseInsights(stats);
@@ -1066,22 +1232,27 @@ function renderPlan() {
   const toScr = V.toScratch && Math.abs(V.toScratch - V.handicap) > 0.3 ? ` · <span>about ${esc(Math.round(V.toScratch * 10) / 10)} strokes from scratch</span>` : '';
   const missing = [!cov.course && 'on-course stats', !cov.video && 'a swing video', !cov.practice && 'practice shots'].filter(Boolean);
   const mins = d => d.blocks.reduce((a, b) => a + b.mins, 0);
-  view.innerHTML = `<h1>My game</h1>
-  <section class="card verdict"><p class="muted small">Your verdict · confidence ${esc(V.confidence)}</p>
+  const verdict = `<section class="card verdict"><p class="muted small">Your verdict · confidence ${esc(V.confidence)}</p>
     <h2>${esc(V.headline)}</h2>
     ${V.handicap !== null ? `<p><b>Handicap ${esc(V.handicap)}</b>${toScr}${V.sgAll !== null ? ` · <span>strokes gained ${V.sgAll > 0 ? '+' : ''}${esc(V.sgAll.toFixed(1))} a round</span>` : ''}</p>` : ''}
     ${charts.areaBars(V.areas)}
     ${missing.length ? `<p class="small">Missing: ${esc(missing.join(', '))}. <a href="${!cov.video ? '#analyze' : '#data'}">Add it</a></p>` : ''}
   </section>
-  ${V.priorities.length ? `<section class="card"><h3>Work on next</h3>${V.priorities.map((p, i) => `<details ${i === 0 ? 'open' : ''} class="prio"><summary>${i + 1}. ${esc(p.fault && PLAIN[p.fault] && (p.title === FAULTS[p.fault]?.name || /swing/i.test(p.area || '')) ? PLAIN[p.fault] : p.title)} <span class="tag">${esc(p.area)}</span></summary>${p.text ? `<p>${esc(unitsText(plainTL(p.text)))}</p>` : ''}${drillHTML({ feel: p.feel, drill: unitsText(p.drill), check: unitsText(plainTL(p.check)) })}${(p.why || []).filter(w => w && w.toLowerCase() !== String(p.title).toLowerCase()).length ? `<p class="muted small"><b>Also showing up:</b> ${esc(unitsText(plainTL(p.why.filter(w => w.toLowerCase() !== String(p.title).toLowerCase()).join('; '))))}</p>` : ''}${p.fault && FAULTS[p.fault] ? `<details><summary>Full fix: ${esc(FAULTS[p.fault].name)}</summary>${fixHTML(p.fault)}</details>` : ''}</details>`).join('')}</section>` : ''}
-  ${plan.length && prios.length ? `<section class="card"><h3>This week: ${plan.length} practice sessions</h3><p class="muted small">Start one at the bay: one block at a time, with a ball counter and what to check.</p>
+  ${V.priorities.length ? `<section class="card"><h3>Work on next</h3>${V.priorities.map((p, i) => `<details ${i === 0 ? 'open' : ''} class="prio"><summary>${i + 1}. ${esc(p.fault && PLAIN[p.fault] && (p.title === FAULTS[p.fault]?.name || /swing/i.test(p.area || '')) ? PLAIN[p.fault] : p.title)} <span class="tag">${esc(p.area)}</span></summary>${p.text ? `<p>${esc(unitsText(plainTL(p.text)))}</p>` : ''}${drillHTML({ feel: p.feel, drill: unitsText(p.drill), check: unitsText(plainTL(p.check)) })}${(p.why || []).filter(w => w && w.toLowerCase() !== String(p.title).toLowerCase()).length ? `<p class="muted small"><b>Also showing up:</b> ${esc(unitsText(plainTL(p.why.filter(w => w.toLowerCase() !== String(p.title).toLowerCase()).join('; '))))}</p>` : ''}${p.fault && FAULTS[p.fault] ? `<details><summary>Full fix: ${esc(FAULTS[p.fault].name)}</summary>${fixHTML(p.fault)}</details>` : ''}</details>`).join('')}</section>` : ''}`;
+  const week = `${plan.length && (prios.length || byClaude) ? `<section class="card"><h3>This week: ${plan.length} practice session${plan.length === 1 ? '' : 's'}</h3><p class="muted small">Start one at the bay: one block at a time, with a ball counter and what to check.</p>${byClaude ? '<p class="small"><b>Planned by Claude from your swings, shots and stats.</b></p>' : ''}
     ${plan.map(d => `<div class="pday"><div><b>Session ${d.day}</b> <span class="muted small">· about ${mins(d)} min · ${d.blocks.length} blocks</span><p class="small muted">${esc(d.blocks.map(b => b.title || b.text.split(':')[0]).join(' → '))}</p></div><a class="btn small primary" href="#bay" data-day="${d.day}">Start</a></div>`).join('')}</section>`
-    : !latest.length ? '<section class="card"><p>Analyse a swing first and your plan appears here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></section>' : ''}
+    : !latest.length ? '<section class="card"><p>Analyse a swing first and your plan appears here.</p><a class="btn primary" href="#analyze">Analyse a swing</a></section>' : ''}`;
+  view.innerHTML = `<h1>My game</h1>
+  ${briefCard()}
+  ${brief ? week + `<details class="card fold"><summary><div><h3>What the numbers say</h3><span class="muted">${esc(V.headline)}</span></div></summary>${verdict}</details>` : verdict + week}
+  ${askCoachCard()}
   <section class="card"><h3>Area by area</h3>${V.areas.map(a => `<details class="area"><summary><b>${esc(a.name)}</b><span class="tag ${tag[a.rating]}">${esc(word[a.rating])}${a.basis === 'range' ? ' · practice only' : ''}</span></summary>
     ${a.evidence.length ? `<ul class="ev">${a.evidence.map(e => `<li class="${e.tone}"><span class="src">${esc(SRC[e.src])}</span> ${esc(unitsText(plainTL(e.text)))}</li>`).join('')}</ul>` : `<p class="muted small">${a.id === 'short' || a.id === 'putting' ? 'Enter your Arccos short game and putting numbers in Data &amp; settings (the gear at the top) to rate this.' : 'Add on-course stats, practice shots or a swing video to rate this.'}</p>`}</details>`).join('')}</section>
   ${notes.length || V.notes.length ? `<details class="card fold"><summary><div><h3>On the course</h3><span class="muted">Where your strokes go, practice against course</span></div></summary>
     ${notes.length ? `<ul>${notes.map(n => `<li>${esc(unitsText(n))}</li>`).join('')}</ul>` : ''}${V.notes.length ? `<ul>${V.notes.map(n => `<li>${esc(unitsText(n.text))}</li>`).join('')}</ul>` : ''}</details>` : ''}
   <div class="linkrow"><a class="btn small" href="#faults">Fault library</a><a class="btn small" href="#data">Update my data</a></div>`;
+  wireAsk(null);
+  $('#briefGo')?.addEventListener('click', async () => { await queueItem('brief', { body: { text: 'The golfer asks for a fresh brief and plan: read context.json.' } }); renderPlan(); sendOutbox(); });
   view.querySelectorAll('[data-day]').forEach(a => a.addEventListener('click', () => { saveKV('bay', { day: +a.dataset.day, block: 0, balls: {}, at: Date.now() }); }));
 }
 
@@ -1111,7 +1282,7 @@ async function renderBay() {
     $('#bMinus').addEventListener('click', () => { st.balls[i] = Math.max(0, (st.balls[i] || 0) - 1); $('#bN').textContent = st.balls[i]; save(); });
     $('#bPrev').addEventListener('click', () => { st.block = Math.max(0, i - 1); save(); draw(); });
     $('#bNext').addEventListener('click', () => {
-      if (last) { const tot = Object.values(st.balls).reduce((a, x) => a + x, 0); saveKV('bay', { day: d.day % plan.length + 1, block: 0, balls: {}, at: Date.now() }); toast(`Session ${d.day} done${tot ? `: ${tot} balls` : ''}`); location.hash = 'plan'; return; }
+      if (last) { const tot = Object.values(st.balls).reduce((a, x) => a + x, 0); bayLog.push({ at: imp.dayKey(Date.now()), session: d.title || d.blocks.map(x => x.title).filter(Boolean).join(', '), balls: tot }); bayLog = bayLog.slice(-60); saveKV('bayLog', bayLog); saveKV('bay', { day: d.day % plan.length + 1, block: 0, balls: {}, at: Date.now() }); toast(`Session ${d.day} done${tot ? `: ${tot} balls` : ''}`); location.hash = 'plan'; return; }
       st.block = i + 1; save(); draw(); scrollTo(0, 0);
     });
   };
@@ -1126,25 +1297,27 @@ async function syncNow() {
   if (syncing) return syncing;
   syncing = (async () => {
     syncCfg.tried = Date.now();
+    const coach = await pullResults().catch(e => { console.error(e); return null; });
+    if (!syncCfg) return { error: 'Sync is not set up.' };
     const r = await repoSync.fetchShots(syncCfg);
-    if (r.error) { syncCfg.error = r.error; await saveKV('sync', syncCfg); return r; }
+    if (r.error) { syncCfg.error = r.error; await saveKV('sync', syncCfg); return { ...r, coach }; }
     const p = parseShots(r.text);
-    if (p.error || !p.shots.length) { syncCfg.error = 'The file in your repo has no shots this app can read.'; await saveKV('sync', syncCfg); return { error: syncCfg.error }; }
+    if (p.error || !p.shots.length) { syncCfg.error = 'The file in your repo has no shots this app can read.'; await saveKV('sync', syncCfg); return { error: syncCfg.error, coach }; }
     const m = imp.mergeRange(rangeSessions, p.shots, { name: 'RangeX', uid });
     if (m.added || m.updated) { rangeSessions = m.sessions; await saveKV('range', rangeSessions); }
     Object.assign(syncCfg, { last: Date.now(), error: '' }); await saveKV('sync', syncCfg);
-    return m;
+    return { ...m, coach };
   })();
   try { return await syncing; } finally { syncing = null; }
 }
-const syncMsg = m => m.error ? m.error : m.added ? `Synced: ${m.added} new shot${m.added > 1 ? 's' : ''}` : 'Synced: no new shots';
+const syncMsg = m => resultMsg(m.coach) ? resultMsg(m.coach) : m.error ? m.error : m.added ? `Synced: ${m.added} new shot${m.added > 1 ? 's' : ''}` : 'Synced: no new shots';
 function syncLine() {
   if (!syncCfg || !syncCfg.token) return `<p class="small"><a href="#data">Sync shots from your data repo</a></p>`;
   return `<p class="small syncl"><button class="btn small" id="syncBtn">Sync now</button> <span class="muted">${syncCfg.error ? `<span class="bad">${esc(syncCfg.error)}</span>` : syncCfg.last ? `<span>Last synced</span> <span>${esc(new Date(syncCfg.last).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</span></p>`;
 }
 function wireSync(after) {
   $('#syncBtn')?.addEventListener('click', async () => {
-    const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
+    const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…'; sendOutbox();
     const m = await syncNow(); toast(syncMsg(m)); after();
   });
 }
@@ -1216,6 +1389,7 @@ function drawRx() {
   const unsure = (r, k) => !Number.isFinite(r.vals[k]) || !r.sure[k];
   card.innerHTML = `<h3>Check ${rxPending.length === 1 ? 'this shot' : `these ${rxPending.length} shots`}</h3>
     <p class="muted small">Read from the RangeX screen. Compare the marked numbers with the picture, then save to Practice.</p>
+    ${rxPending.some(r => r.asked) && claudeOn() ? '<p class="do"><b>Claude is checking these</b> <span>You can leave them: they go to Practice by themselves once the numbers are read from the picture. Or fill them in yourself below.</span></p>' : ''}
     ${rxPending.map((r, i) => { const bad = RX_ROWS.filter(([k]) => unsure(r, k)), ok = RX_ROWS.filter(([k]) => !unsure(r, k));
       return `<div class="rxshot" data-i="${i}">
       <p><b>${esc(r.name)}</b> <span class="muted small">${esc(new Date(r.date).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></p>
@@ -1341,7 +1515,7 @@ async function drawDrive(refresh) {
   $('#drvAll')?.addEventListener('click', () => { drv.all = !drv.all; drawDrive(); });
   $('#drvGo')?.addEventListener('click', () => {
     const chosen = [...box.querySelectorAll('.vrow')].filter(r => r.querySelector('[data-on]').checked).map(r => ({ f: drv.files.find(f => f.id === r.dataset.id), club: r.querySelector('[data-club]').value }));
-    if (chosen.length) driveAnalyse(chosen);
+    if (chosen.length) driveAnalyse(chosen).finally(sendOutbox);
   });
 }
 // Play a Drive video in its row, so the club is easy to pick. Downloads it once; the analysis reuses the download.
@@ -1401,7 +1575,7 @@ async function driveAnalyse(chosen) {
 let practiceView = { last: 5, club: null };
 function renderPractice(fromSync) {
   // opening the tab syncs quietly when sync is set up and the last sync is over 10 minutes old
-  if (!fromSync && syncCfg?.token && !(Date.now() - (syncCfg.tried || 0) < 600000)) syncNow().then(m => { if (location.hash === '#practice') { if (m.added) toast(syncMsg(m)); renderPractice(true); } });
+  if (!fromSync && syncCfg?.token && !(Date.now() - (syncCfg.tried || 0) < 600000)) syncNow().then(m => { if (location.hash === '#practice') { if (m.added || resultMsg(m.coach)) toast(syncMsg(m)); renderPractice(true); } });
   if (!rangeSessions.some(r => r.shots && r.shots.length)) {
     view.innerHTML = `<h1>Practice</h1><div class="card empty"><h2>No practice shots yet</h2><p class="muted">Add your RangeX (or other launch-monitor) shots and this page shows, club by club, where they land, how you strike it, your face and path, and what to work on.</p><a class="btn primary" href="#data">Import practice data</a>${syncLine()}</div>`;
     wireSync(() => renderPractice(true));
@@ -1548,7 +1722,7 @@ function renderData() {
   const ins = practiceInsights(rangeSessions, settings.handed);
   const C = courseHTML();
   view.innerHTML = `<h1>Data &amp; settings</h1>
-  <p class="muted">Connections, your Arccos stats and club distances, app settings and backups. Everything stays on this device.</p>
+  <p class="muted">Connections, your Arccos stats and club distances, app settings and backups. Everything stays on this device, except what you connect below.</p>
   <nav class="scroll jump">${[['set', 'Settings'], ['syncCard', 'Data repo'], ['claudeCard', 'Claude'], ['drvSetup', 'Google Drive'], ['arc', 'Arccos'], ['clubsCard', 'Clubs'], ['pract', 'Practice shots'], ['help', 'Something wrong?']].map(([i, t]) => `<a href="#data" data-jump="${i}">${t}</a>`).join('')}</nav>
 
   <section class="card" id="set"><h2>App settings</h2><div class="opts">
@@ -1557,7 +1731,7 @@ function renderData() {
     <label class="f">Tracking accuracy<select id="s-q"><option value="full">Standard (faster)</option><option value="heavy">High (slower, best for slow-motion)</option></select></label></div>
     <p></p><label class="check"><input type="checkbox" id="s-save"> Keep swing videos on this device for playback</label></section>
   <section class="card" id="syncCard"><h2>Sync from your data repo</h2>
-    <p class="muted">Pull the shots your RangeX analyst saves in your private GitHub repo straight into the Practice tab. The app reads that one file with a read-only key you make. The key stays on this phone and is not included in backups.</p>
+    <p class="muted">Pull the shots your RangeX analyst saves in your private GitHub repo straight into the Practice tab. The app uses an access token you make, for that one repo only. The key stays on this phone and is not included in backups.</p>
     ${syncCfg && syncCfg.token ? `<p><b>${esc(syncCfg.repo)}</b> <span class="muted small">${esc(syncCfg.path)}</span></p>${syncLine()}
       <p class="muted small">The Practice tab syncs by itself when you open it (at most every 10 minutes). Shots you delete here come back on the next sync unless they are also removed from the file in your repo.</p>
       <div class="row"><button class="btn small" id="syncEdit">Change settings</button> <button class="btn small danger" id="syncOff">Disconnect</button></div>
@@ -1572,28 +1746,16 @@ function renderData() {
         <li>On github.com, open Settings, then Developer settings, Personal access tokens, Fine-grained tokens, and Generate new token.</li>
         <li>Name it Swing Lab and pick an expiry, for example one year.</li>
         <li>Under Repository access choose Only select repositories, and pick your data repo.</li>
-        <li>Under Permissions, Repository permissions, set Contents to Read-only (or Read and write if you want to use "Send diagnostics to Claude"). Leave everything else at No access.</li>
+        <li>Under Permissions, Repository permissions, set Contents to Read and write (Claude coach needs it; Read-only still syncs shots). Leave everything else at No access.</li>
         <li>Generate the token, copy it (it starts with github_pat_) and paste it above.</li>
-      </ol><p class="muted small">The token can only read that one repo. If you lose your phone, delete the token on GitHub.</p></details>
+      </ol><p class="muted small">The token only opens that one repo. If you lose your phone, delete the token on GitHub.</p></details>
     </div>
   </section>
 
-  <section class="card" id="claudeCard"><h2>Claude: exact numbers and a coach's read</h2>
-    <p class="muted">With your own Anthropic API key, Claude reads the RangeX numbers and club off each photo or video (so you don't have to check them), and the swing report gets an "Ask Claude coach" button. Only a still of the screen, or a swing's numbers and key frames, is sent to Anthropic, never your videos. The key stays on this phone and is not included in backups.</p>
-    ${claudeCfg?.key ? `<p><b>Key added</b> <span class="muted small">…${esc(claudeCfg.key.slice(-4))}</span></p>
-      <label class="check"><input type="checkbox" id="clOn" ${claudeOn() ? 'checked' : ''}> Use Claude to read the RangeX numbers</label>
-      <p class="muted small">${claudeCfg.used?.n ? `Used ${claudeCfg.used.n} time${claudeCfg.used.n === 1 ? '' : 's'} on this phone, about $${claude.costOf(claudeCfg.used).toFixed(2)} so far.` : 'Not used yet.'} A shot costs about one cent, a coach's read about five to ten cents.</p>
-      <div class="row"><button class="btn small" id="clTest">Test the key</button><button class="btn small" id="clEdit">Change key</button> <button class="btn small danger" id="clOff">Remove key</button></div>` : ''}
-    <div id="clForm" ${claudeCfg?.key ? 'hidden' : ''}>
-      <div class="opts"><label class="f">Anthropic API key<input id="clKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label></div>
-      <div class="row"><button class="btn primary" id="clGo">Save and test</button></div>
-      <details><summary>How to get a key (3 minutes)</summary><ol>
-        <li>On platform.claude.com, sign in (or make an account), and add a little credit under Billing (5 dollars lasts hundreds of shots).</li>
-        <li>Under Settings, Limits, you can set a monthly spend limit, for example 10 dollars.</li>
-        <li>Under API keys, choose Create key, name it Swing Lab, copy it (it starts with sk-ant-) and paste it above.</li>
-      </ol><p class="muted small">Anyone with the key can spend your credit: keep it on this phone only. If you lose the phone, delete the key on platform.claude.com.</p></details>
-    </div>
-    <div id="clOut"></div>
+  <section class="card" id="claudeCard"><h2>Claude coach</h2>
+    <p class="muted">After each analysis the app sends stills of the shot screen, frames of your swing and your numbers to your private data repo. Claude reads them with your Claude subscription (no API key, nothing extra to pay), corrects misread numbers, and writes your coaching and practice plan. The results come back here by themselves.</p>
+    ${syncCfg?.token ? `<label class="check"><input type="checkbox" id="clOn" ${claudeOn() ? 'checked' : ''}> Send my shots and swings to Claude</label>${claudeStatus()}
+      ${outbox.some(o => !o.sent) ? '<button class="btn small" id="clSend">Send now</button>' : ''}` : '<p>Connect your data repo above first.</p>'}
   </section>
 
   <section class="card" id="drvSetup"><h2>Swing videos from Google Drive</h2>
@@ -1715,28 +1877,8 @@ function renderData() {
     });
   });
   wireSync(() => renderData());
-  const clOut = (t, bad) => { $('#clOut').innerHTML = `<p class="qfb ${bad ? 'bad' : 'good'}">${esc(t)}</p>`; };
-  const clTest = async (key, b) => {
-    b.disabled = true; const was = b.textContent; b.textContent = 'Testing…';
-    try { const u = await claude.ping(key); if (claudeCfg?.key === key) await claudeUsed(u); return true; }
-    catch (e) { clOut(e.message, true); return false; }
-    finally { b.disabled = false; b.textContent = was; }
-  };
-  $('#clGo')?.addEventListener('click', async e => {
-    const key = $('#clKey').value.trim();
-    if (!claude.looksLikeKey(key)) { clOut('That doesn\'t look like an Anthropic API key (it starts with sk-ant-).', true); return; }
-    if (!(await clTest(key, e.currentTarget))) return;
-    claudeCfg = { ...(claudeCfg || {}), key, on: true, used: claudeCfg?.used || { in: 0, out: 0, n: 0 } };
-    await saveKV('claude', claudeCfg); toast('Claude is connected'); renderData(); $('#claudeCard')?.scrollIntoView({ block: 'start' });
-  });
-  $('#clTest')?.addEventListener('click', async e => { if (await clTest(claudeCfg.key, e.currentTarget)) clOut('The key works.'); });
-  $('#clOn')?.addEventListener('change', async e => { claudeCfg.on = e.target.checked; await saveKV('claude', claudeCfg); });
-  $('#clEdit')?.addEventListener('click', () => { $('#clForm').hidden = false; $('#clKey').focus(); });
-  $('#clOff')?.addEventListener('click', async () => {
-    const b = $('#clOff');
-    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to remove'; return; }
-    claudeCfg = null; await store.del('kv', 'claude').catch(() => {}); toast('Removed. The key was deleted from this phone.'); renderData();
-  });
+  $('#clOn')?.addEventListener('change', e => { settings.claude = e.target.checked; saveKV('settings', settings); if (e.target.checked) sendOutbox(); });
+  $('#clSend')?.addEventListener('click', async e => { e.currentTarget.disabled = true; e.currentTarget.textContent = 'Sending…'; await sendOutbox(); if (location.hash === '#data') { renderData(); $('#claudeCard')?.scrollIntoView({ block: 'start' }); } });
   $('#diagSend2')?.addEventListener('click', e => sendDiag(e.currentTarget));
   $('#syncEdit')?.addEventListener('click', () => { $('#syncForm').hidden = false; $('#syTok').focus(); });
   $('#syncOff')?.addEventListener('click', async () => {

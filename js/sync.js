@@ -56,3 +56,10 @@ export async function putFile({ repo, token }, path, text, message, fetchImpl = 
   if (!r.ok) return { error: `GitHub answered with an error (${r.status}). Try again later.` };
   return { ok: true };
 }
+
+// Read one file of the data repo: { text }, { missing: true } or { error }.
+export async function readFile({ repo, token }, path, fetchImpl = fetch) {
+  let missing = false;
+  const r = await fetchShots({ repo, token, path }, async (u, o) => { const x = await fetchImpl(u, o); missing = x.status === 404; return x; });
+  return missing ? { missing: true } : r;
+}
