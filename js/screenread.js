@@ -608,13 +608,56 @@ export function cropFromKeys(keys) {
   };
 }
 
-// A photo or screenshot of the screen.
-export async function readImage(file) {
-  const bmp = await createImageBitmap(file);
-  const s = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
-  const canvas = OffscreenCanvasOr(bmp.width * s, bmp.height * s);
-  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  const r = await readFrame(canvas);
-  if (!r) return null;
-  return { values: vote([r.readings]), frames: 1, pic: panelPicture(canvas, r.grid) };
+// Open a picture as something drawable. createImageBitmap first; else an <img> (Safari opens iPhone HEIC photos that
+// way where createImageBitmap may not). Throws a plain message when the browser can't open the format.
+export async function openPicture(file) {
+  try { return await createImageBitmap(file); } catch {}
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.decoding = 'async'; img.src = url;
+    await img.decode();
+    if (!img.naturalWidth) throw new Error('empty');
+    return img;
+  } catch {
+    throw new Error(/\.hei[cf]$/i.test(file.name || '') || /hei[cf]/i.test(file.type || '') ? 'this browser can\'t open HEIC photos (Safari on the iPhone can)' : 'this picture couldn\'t be opened');
+  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+// Share of blue panel and orange label pixels in a small copy: the same cheap check as for videos.
+export function screenColours(canvas) {
+  const k = 384 / Math.max(canvas.width, canvas.height), c = OffscreenCanvasOr(canvas.width * k, canvas.height * k), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(canvas, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height).data; let blue = 0, orange = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], gg = d[i + 1], b = d[i + 2];
+    if (b > 90 && b > r + 30 && b > gg + 10) blue++;
+    else if (r > gg && r > 90 && r - b > 60 && gg - b > 25) orange++;
+  }
+  freeCanvas(c);
+  const n = d.length / 4;
+  return { blue: +(blue / n).toFixed(3), orange: +(orange / n).toFixed(4), yes: blue / n > 0.08 && orange / n > 0.003 };
+}
+// A photo or screenshot of the screen: the numbers and the club, in the same shape readVideo returns (one frame, so
+// the club is at best "likely"). { none, colours } when it isn't the RangeX shot screen.
+export async function readImage(file, { hint, shape } = {}) {
+  const bmp = await openPicture(file);
+  const bw = bmp.width || bmp.naturalWidth, bh = bmp.height || bmp.naturalHeight;
+  const s = Math.min(1, 1920 / Math.max(bw, bh));
+  const canvas = OffscreenCanvasOr(bw * s, bh * s);
+  canvas.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close?.();
+  const colours = screenColours(canvas);
+  if (!colours.yes) { freeCanvas(canvas); return { none: true, colours, size: [canvas.width, canvas.height] }; }
+  readGrid.shape = shape || null; readGrid.hint = hint || null;
+  let r = null, err = null;
+  try { r = await readFrame(canvas); } catch (e) { err = String(e && e.message || e); }
+  const tries = [{ t: 0, a: readGrid.last, ok: !!r, ...(err ? { error: err } : {}) }];
+  if (!r) { freeCanvas(canvas); return { none: true, colours, tries, size: [canvas.width, canvas.height] }; }
+  const ci = {};
+  const clubText = await readClubText(canvas, r.grid, { info: ci }).catch(() => '');
+  const cv = voteClub([clubText]);
+  const region = panelBox(canvas, r.grid, 0.5);
+  const panel = [region[0] / canvas.width, region[1] / canvas.height, region[2] / canvas.width, region[3] / canvas.height].map(x => +x.toFixed(4));
+  const out = { colours, tries, panel, values: vote([r.readings]), frames: 1, pic: panelPicture(canvas, r.grid), club: cv.club, clubSure: false, clubLikely: !!cv.likely, clubText: cv.text, clubTexts: [clubText], clubPic: { strip: ci.pic, area: ci.area, miss: ci.miss } };
+  freeCanvas(canvas);
+  return out;
 }

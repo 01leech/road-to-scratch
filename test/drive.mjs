@@ -39,7 +39,13 @@ ok(/reach Google Drive/.test(f.error), 'offline');
 let page = 0;
 const l = await d.listVideos('T', 'F1', fake([[/files\?/, url => res(200, ++page === 1 ? { nextPageToken: 'p2', files: [{ id: 'v1', name: 'a.mov', size: '5000000', createdTime: '2026-12-14T10:00:00Z', mimeType: 'video/quicktime', videoMediaMetadata: { durationMillis: '12000' } }] } : { files: [{ id: 'v2', name: 'b.mp4', mimeType: 'video/mp4' }] })]]));
 ok(l.files.length === 2 && l.files[0].ms === 12000 && l.files[0].size === 5e6 && page === 2 && calls.at(-1).url.includes('pageToken=p2'), 'videos listed over two pages');
-ok(decodeURIComponent(calls.at(-1).url.replace(/\+/g, ' ')).includes("'F1' in parents and trashed=false and mimeType contains 'video/'"), 'only videos in the folder');
+ok(decodeURIComponent(calls.at(-1).url.replace(/\+/g, ' ')).includes("'F1' in parents and trashed=false and (mimeType contains 'video/' or mimeType contains 'image/')"), 'videos and pictures in the folder');
+ok(!l.files[0].photo, 'a video is not a photo');
+const lp = await d.listVideos('T', 'F1', fake([[/files\?/, res(200, { files: [{ id: 'p1', name: 'IMG_1.HEIC', mimeType: 'image/heic', createdTime: '2026-12-21T10:00:00Z', imageMediaMetadata: { time: '2026:12:20 14:03:11' } }, { id: 'p2', name: 'shot.png', mimeType: 'image/png', createdTime: '2026-12-21T10:00:00Z' }] })]]));
+ok(lp.files[0].photo && lp.files[0].created === new Date(2026, 11, 20, 14, 3, 11).getTime(), 'photo dated by when it was taken');
+ok(lp.files[1].photo && lp.files[1].created === Date.parse('2026-12-21T10:00:00Z'), 'screenshot without a taken time: upload time');
+ok(d.isPhoto({ name: 'a.HEIC' }) && d.isPhoto({ type: 'image/png' }) && !d.isPhoto({ name: 'a.mov', type: 'video/quicktime' }), 'isPhoto');
+ok(d.exifTime('nonsense') === 0, 'bad EXIF time');
 
 const bytes = new Uint8Array(1000).fill(7); const prog = [];
 const body = new ReadableStream({ start(c) { c.enqueue(bytes.slice(0, 400)); c.enqueue(bytes.slice(400)); c.close(); } });

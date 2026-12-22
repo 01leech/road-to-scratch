@@ -15,7 +15,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.21-b';
+export const VERSION = '2026.12.22-a';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -102,6 +102,7 @@ const HOW_TO_FILM = `<ul class="tips">
       <li>Use a tripod. Whole body and club in frame the entire swing; don't move the camera.</li>
       <li>Slow motion (120 or 240 fps) gives far better timing numbers than 30 fps.</li>
       <li>At RangeX: film the bay screen after the shot, with the numbers and both replays in frame. The club and the numbers are read off the screen.</li>
+      <li>Only the numbers? A photo or screenshot of the RangeX shot screen saved to your Drive folder is read too and saved to Practice (no swing analysis from a photo).</li>
     </ul>`;
 const warmHeavy = () => { if (settings.quality === 'heavy' && 'caches' in window) caches.open('swing-lab-models').then(c => c.match('models/pose_landmarker_heavy.task').then(hit => hit || c.add('models/pose_landmarker_heavy.task'))).catch(() => {}); };
 function renderAnalyze() {
@@ -171,6 +172,7 @@ function paintJob() {
 }
 // How a video went: ok (numbers and swing), warn (something to check), bad (nothing came out of it).
 function videoState(x) {
+  if (x.photo) return x.error || !x.shot ? 'bad' : /saved|already/.test(x.shot) && x.clubFrom !== 'picked' ? 'ok' : 'warn';
   if (x.error || x.kind === 'screen' || x.rx === 'shot panel not readable') return 'bad';
   if (x.rx) { const sw = x.swings ? Object.values(x.swings).filter(Boolean).length : 0; return !sw && !/saved|already|waiting/.test(x.shot || '') ? 'bad' : sw < 2 || x.clubFrom !== 'screen' || !/saved|already/.test(x.shot || '') ? 'warn' : 'ok'; }
   return x.swings ? 'ok' : 'bad';
@@ -183,26 +185,27 @@ function batchSummary() {
   const score = {}, seen = {};
   for (const s of S) for (const f of s.faults || []) { score[f.id] = (score[f.id] || 0) + f.severity; (seen[f.id] ||= new Set()).add(s.clips[0]?.name || s.id); }
   const topId = Object.entries(score).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const shots = rows.map(r => r.rep.find(q => q.rx?.length)?.rx || []).flat();
+  const shots = rows.map(r => r.x.shotNums ? [r.x.shotNums] : r.rep.find(q => q.rx?.length)?.rx || []).flat();
   const byClub = {};
   for (const x of shots) (byClub[x.club] ||= []).push(x);
   const avg = (l, k) => { const v = l.map(x => x[k]).filter(Number.isFinite); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN; };
-  const sim = runLog.some(x => x.rx), nVid = runLog.length, f = topId && FAULTS[topId];
+  const sim = runLog.some(x => x.rx || x.photo), nVid = runLog.length, f = topId && FAULTS[topId];
   const fixCard = f ? `<div class="bsfix"><p class="eyebrow">Fix #1 today · seen in ${seen[topId].size} of ${nVid} video${nVid === 1 ? '' : 's'}</p><h3>${esc(PLAIN[topId] || f.name)}</h3>
     <div class="dline"><b>Feel</b><p>${esc(f.feels[0])}</p></div><div class="dline"><b>Drill</b><p>${esc(f.drills[0].name)}: ${esc(f.drills[0].reps)}</p></div>
     <div class="dline"><b>You've fixed it when</b><p>${esc(plainTL(f.verify))}</p></div></div>` : S.length ? '<p>No major fault showed up across these swings.</p>' : '';
   const clubRows = Object.entries(byClub).map(([c, l]) => `<tr><td><b>${esc(c)}</b></td><td class="num">${l.length}</td><td class="num">${Number.isFinite(avg(l, 'carry')) ? dist(avg(l, 'carry')) + ' ' + U() : '–'}</td><td class="num">${Number.isFinite(avg(l, 'clubSpeed')) ? avg(l, 'clubSpeed').toFixed(1) : '–'}</td></tr>`).join('');
   const icon = { ok: '✓', warn: '!', bad: '✕' };
-  const vids = rows.map(({ x, st, rep }) => `<div class="vres"><span class="st ${st}" aria-label="${st === 'ok' ? 'done' : st === 'warn' ? 'check' : 'failed'}">${icon[st]}</span><div class="tx"><b>${esc(x.video)}</b><span class="muted small">${esc(x.rx ? `${x.club || ''}${x.clubFrom && x.clubFrom !== 'screen' ? ' (check the club)' : ''} · ${x.shot || 'no shot numbers'}` : x.kind === 'screen' || x.rx === 'shot panel not readable' ? 'RangeX numbers couldn\'t be read' : x.error ? 'stopped' : `${x.swings || 0} swing${x.swings === 1 ? '' : 's'}`)}</span></div>
+  const vids = rows.map(({ x, st, rep }) => `<div class="vres"><span class="st ${st}" aria-label="${st === 'ok' ? 'done' : st === 'warn' ? 'check' : 'failed'}">${icon[st]}</span><div class="tx"><b>${esc(x.video)}</b><span class="muted small">${esc(x.photo ? (x.shot ? `Photo · ${x.club || ''}${x.clubFrom === 'picked' ? ' (check the club)' : ''} · ${x.shot}` : x.error ? `photo couldn't be opened` : x.kind === 'screen' ? 'RangeX numbers couldn\'t be read' : 'not a RangeX screen: skipped') : x.rx ? `${x.club || ''}${x.clubFrom && x.clubFrom !== 'screen' ? ' (check the club)' : ''} · ${x.shot || 'no shot numbers'}` : x.kind === 'screen' || x.rx === 'shot panel not readable' ? 'RangeX numbers couldn\'t be read' : x.error ? 'stopped' : `${x.swings || 0} swing${x.swings === 1 ? '' : 's'}`)}</span></div>
     <div class="go">${rep.map(q => `<a class="btn small" href="#session-${esc(q.id)}">${rep.length > 1 ? (q.view === 'fo' ? 'Face on' : 'Behind') : 'Report'}</a>`).join('')}</div></div>`).join('');
   const done = rows.filter(r => r.st !== 'bad').length, nSaved = runLog.filter(x => /^saved to Practice/.test(x.shot || '')).length;
-  return { title: sim ? 'Today at the bay' : `Done: ${nVid} videos`, text: `${done} of ${nVid} video${nVid === 1 ? '' : 's'} analysed${nSaved ? `, ${nSaved} new shot${nSaved === 1 ? '' : 's'} saved to Practice` : ''}.`,
+  return { title: sim ? 'Today at the bay' : `Done: ${nVid} videos`, text: `${done} of ${nVid} ${runLog.every(x => x.photo) ? 'picture' + (nVid === 1 ? '' : 's') + ' read' : runLog.some(x => x.photo) ? 'videos and pictures done' : 'video' + (nVid === 1 ? '' : 's') + ' analysed'}${nSaved ? `, ${nSaved} new shot${nSaved === 1 ? '' : 's'} saved to Practice` : ''}.`,
     html: `${fixCard}${clubRows ? `<table class="bstab"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Club mph</th></tr></thead><tbody>${clubRows}</tbody></table>` : ''}<div class="vlist2">${vids}</div>` };
 }
 // One line per video for the finished card.
 function runLine(x) {
   const n = x.video;
   if (x.error) return `${n}: stopped (${x.error})`;
+  if (x.photo) return x.shot ? `${n}: photo of the RangeX numbers · club ${x.club} (${x.clubFrom === 'picked' ? 'picked: the screen club wasn\'t clear' : 'read from the screen: check it'}) · ${x.shot}` : `${n}: ${x.kind === 'screen' ? 'RangeX screen, but the shot numbers couldn\'t be read' : 'not a picture of the RangeX shot screen (skipped)'}`;
   if (x.kind === 'screen') return `${n}: RangeX screen, but the shot numbers couldn't be read on this phone (skipped)`;
   if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
   if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : x.clubFrom === 'screen, one clear read' ? 'read from the screen on one frame: check it' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
@@ -300,15 +303,59 @@ async function run(files, opts = {}) {
   const simSess = {}, simMissed = [], clubNotes = [];
   const session = { id, date: Date.now(), name: `${club} · ${new Date().toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' })}`, club,
     handed: settings.handed, clips: [], swings: [], view: null, rejected: [] };
+  // The numbers read off the RangeX screen (a video or a photo) -> Practice, or the review card when they don't add up.
+  async function keepShot(rx, file, when, lg) {
+    const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
+    // the club: read off the screen ("Wedge 56 (S)") when two or more frames agree; else the club picked for the video
+    // (a wedge's loft then comes from the review card, remembered)
+    // or when the club text was legible on only one frame and nothing else read contradicts it (a phone often
+    // reads it once); the report's "Wrong club?" fixes a bad read
+    const fromScreen = rx.clubSure || rx.clubLikely ? imp.normClub(rx.club) : '';
+    if (/^\d{2}°$/.test(fromScreen)) settings.rxWedge = fromScreen; else if (/H$/.test(fromScreen)) settings.rxHybrid = fromScreen;
+    const shotClub = fromScreen || imp.normClub(rxClubGuess(club));
+    const listClub = fromScreen ? listClubOf(fromScreen) : club;
+    lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? (rx.clubSure ? 'screen' : 'screen, one clear read') : 'picked';
+    if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
+    // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
+    let shotRec = null;
+    if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
+      shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres: settings.rxMetres !== false, date: imp.dayKey(when) });
+      const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
+      rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
+    } else {
+      rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres: settings.rxMetres !== false, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+      await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
+    }
+    return { shotRec, shotClub, listClub, vals };
+  }
   try {
     store.persist();
     for (let ci = 0; ci < files.length; ci++) {
-      setT((opts.title ? opts.title + ' · ' : '') + (files.length > 1 ? `Video ${ci + 1} of ${files.length}` : 'Analysing your swing'));
+      const pic = files[ci].photo || gdrive.isPhoto(files[ci]);
+      setT((opts.title ? opts.title + ' · ' : '') + (files.length > 1 ? `${pic ? 'Picture' : 'Video'} ${ci + 1} of ${files.length}` : pic ? 'Reading the shot numbers' : 'Analysing your swing'));
       let file = files[ci];
       if (file.load) { // a Google Drive video: download it first
         status('Downloading from Google Drive…', 0);
         file = await file.load(p => status('Downloading from Google Drive…', p), me.signal);
         if (!live()) return 'cancelled';
+      }
+      if (gdrive.isPhoto(file) || files[ci].photo) { // a photo or screenshot: taken to be the RangeX shot numbers
+        const lg = { video: file.name || `picture ${ci + 1}`, photo: true, mb: file.size ? +(file.size / 1e6).toFixed(1) : null, picked: club };
+        runLog.push(lg);
+        status('Reading the shot numbers…');
+        let rx = null;
+        try { rx = await screen.readImage(file, { hint: settings.rxPhoto, shape: settings.rxGrid }); }
+        catch (e) { if (e && e.name === 'AbortError') throw e; lg.error = String(e && e.message || e); }
+        if (!live()) return 'cancelled';
+        if (rx) { lg.screen = rx.colours; lg.read = rx.tries; }
+        if (rx?.none) { lg.kind = rx.colours?.yes ? 'screen' : 'not RangeX'; lg.rx = rx.colours?.yes ? 'shot panel not readable' : undefined; continue; }
+        if (!rx) continue;
+        if (rx.panel) { settings.rxPhoto = rx.panel; saveKV('settings', settings); } // photos are framed apart from videos
+        lg.rx = { clubPic: rx.clubPic, frames: 1, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: false, likely: rx.clubLikely };
+        const { shotRec } = await keepShot(rx, file, files[ci].date || file.lastModified || Date.now(), lg);
+        if (shotRec) lg.shotNums = { club: shotRec.club, carry: shotRec.carry, clubSpeed: shotRec.clubSpeed };
+        if (!files.slice(ci + 1).some(f => f.photo || gdrive.isPhoto(f))) await screen.stopEngine(); // free the text reader before any body tracking
+        continue;
       }
       status('Opening the video…');
       const v = await openVideo(file);
@@ -329,27 +376,7 @@ async function run(files, opts = {}) {
         if (!rx && scr.at.every(a => a[1] > 0.12 && a[2] > 0.01)) { lg.kind = 'screen'; closeVideo(v); continue; }
         if (rx) {
           const when = files[ci].date || file.lastModified || Date.now();
-          const vals = Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, x.v]));
-          // the club: read off the screen ("Wedge 56 (S)") when two or more frames agree; else the club picked for the video
-          // (a wedge's loft then comes from the review card, remembered)
-          // or when the club text was legible on only one frame and nothing else read contradicts it (a phone often
-          // reads it once); the report's "Wrong club?" fixes a bad read
-          const fromScreen = rx.clubSure || rx.clubLikely ? imp.normClub(rx.club) : '';
-          if (/^\d{2}°$/.test(fromScreen)) settings.rxWedge = fromScreen; else if (/H$/.test(fromScreen)) settings.rxHybrid = fromScreen;
-          const shotClub = fromScreen || imp.normClub(rxClubGuess(club));
-          const listClub = fromScreen ? listClubOf(fromScreen) : club;
-          lg.club = shotClub || '(none)'; lg.clubFrom = fromScreen ? (rx.clubSure ? 'screen' : 'screen, one clear read') : 'picked';
-          if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
-          // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
-          let shotRec = null;
-          if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
-            shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres: settings.rxMetres !== false, date: imp.dayKey(when) });
-            const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
-            rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
-          } else {
-            rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres: settings.rxMetres !== false, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
-            await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
-          }
+          const { shotRec, shotClub, listClub, vals } = await keepShot(rx, file, when, lg);
           // the swing itself, from RangeX's two replays on the screen (filmed at x1:4, so time runs 4x slower)
           let videoKey = null;
           for (const pane of ['back', 'front']) {
@@ -446,10 +473,11 @@ async function run(files, opts = {}) {
     let simLast = null;
     for (const S of Object.values(simSess)) { rescore(S); await store.put('sessions', S); sessions.unshift(S); simLast = S.id; }
     if (simLast || savedShots) sessions.sort((a, b) => b.date - a.date);
-    if (!session.swings.length && (simLast || readShots || savedShots)) {
+    const photoShots = runLog.some(x => x.photo && x.shot);
+    if (!session.swings.length && (simLast || readShots || savedShots || photoShots)) {
       const nSim = new Set(Object.keys(simSess).map(k => k.split('|')[0])).size;
       const parts = [nSim > 1 && `${nSim} RangeX videos analysed, each with its own report (see Progress).`, clubNotes.length && `Club read from the screen: ${clubNotes.join(', ')}.`, savedShots && (savedShots === 1 ? 'Shot numbers saved to Practice.' : `${savedShots} shots saved to Practice.`), readShots && 'Some shot numbers need checking below.', simMissed.length && !simLast && 'No full swing was found in the replay: film it from address to finish.'].filter(Boolean);
-      setT(simLast ? 'Swing analysed' : readShots ? 'Shot numbers read' : 'Shot numbers saved');
+      setT(simLast ? 'Swing analysed' : readShots ? 'Shot numbers read' : savedShots ? 'Shot numbers saved' : 'Already in Practice');
       status(parts.join(' ') || 'Done.', 1); doneUI(false); busy = null;
       if (opts.stay) return simLast ? 'done:' + simLast : 'read';
       drawRx();
@@ -457,6 +485,11 @@ async function run(files, opts = {}) {
       else if (files.length > 1) $('#job')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       else if (readShots) $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return simLast ? 'done:' + simLast : 'read';
+    }
+    if (!session.swings.length && runLog.length && runLog.every(x => x.photo)) {
+      const bad = runLog.filter(x => x.error)[0];
+      status(bad ? `Couldn't read ${runLog.length > 1 ? 'these pictures' : 'this picture'}: ${bad.error}.` : runLog.some(x => x.kind === 'screen') ? 'The RangeX screen was found, but the shot numbers couldn\'t be read. Take the photo straight on, with the whole blue panel in it and no glare.' : 'No RangeX shot screen in ' + (runLog.length > 1 ? 'these pictures' : 'this picture') + ': pictures are read as photos of the RangeX shot numbers (the blue panel with orange labels).', 0);
+      setT('No shot numbers found'); doneUI(); busy = null; return 'empty';
     }
     const unread = runLog.filter(x => x.rx === 'shot panel not readable').length;
     if (!session.swings.length && unread) {
@@ -1162,15 +1195,19 @@ async function drawDrive(refresh) {
   const seen = f => driveCfg.done?.[f.id] ? 'analysed' : driveCfg.hidden?.[f.id] ? 'hidden' : '';
   const fresh = drv.files.filter(f => !seen(f)), shown = drv.all ? drv.files : fresh, old = drv.files.length - fresh.length;
   const pick = f => drv.club[f.id] || driveCfg.done?.[f.id]?.club || settings.club;
-  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Tap a picture to watch the video. Pick the club for each one, untick any you want to skip, then analyse. Videos of the RangeX screen take the club shown on the screen.' : 'No new videos.'}</p>
+  box.innerHTML = `${shown.length ? `<p class="muted small">${fresh.length ? 'Tap a picture to watch the video. Pick the club for each one, untick any you want to skip, then analyse. Videos of the RangeX screen take the club shown on the screen.' : 'No new videos.'}${shown.some(f => f.photo) ? ' <span>Photos are read as pictures of the RangeX shot numbers and saved to Practice (the club from the screen; the one picked if it can\'t be read).</span>' : ''}</p>
     <div class="vlist">${shown.map(f => `<div class="vrow" data-id="${esc(f.id)}">
-      <button class="vthumb" data-watch aria-label="Watch the video">${f.thumb ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}<span class="vplayi" aria-hidden="true">▶</span></button>
-      <label class="check"><input type="checkbox" data-on ${drv.off[f.id] || seen(f) ? '' : 'checked'}><span><b>${esc(f.name)}</b><br><span class="muted small">${f.created ? esc(new Date(f.created).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''}${f.ms ? ' · ' + fmtDur(f.ms) : ''}${f.size ? ' · ' + fmtSize(f.size) : ''}${seen(f) ? ` · <span class="tag">${seen(f) === 'analysed' ? 'Analysed' : 'Hidden'}</span>` : ''}</span></span></label>
+      <button class="vthumb" data-watch aria-label="${f.photo ? 'See the photo' : 'Watch the video'}">${f.thumb ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}${f.photo ? '' : '<span class="vplayi" aria-hidden="true">▶</span>'}</button>
+      <label class="check"><input type="checkbox" data-on ${drv.off[f.id] || seen(f) ? '' : 'checked'}><span><b>${esc(f.name)}</b><br><span class="muted small">${f.created ? esc(new Date(f.created).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) : ''}${f.photo ? ' · <span class="tag">RangeX numbers photo</span>' : ''}${f.ms ? ' · ' + fmtDur(f.ms) : ''}${f.size ? ' · ' + fmtSize(f.size) : ''}${seen(f) ? ` · <span class="tag">${seen(f) === 'analysed' ? (f.photo ? 'Read' : 'Analysed') : 'Hidden'}</span>` : ''}</span></span></label>
       <div class="vctl"><select data-club aria-label="Club">${CLUB_LIST.map(c => `<option value="${c}"${c === pick(f) ? ' selected' : ''}>${c}</option>`).join('')}</select>${seen(f) ? '' : '<button class="btn small ghost" data-hide>Hide</button>'}</div><div class="vplay" hidden></div></div>`).join('')}</div>`
     : `<p class="muted small">${drv.files.length ? 'No new videos. Save swing videos to this folder and check again.' : 'This folder has no videos yet. Save swing videos to it (from the Google Drive app: + then Upload) and check again.'}</p>`}
     <div class="row">${shown.length ? '<button class="btn primary" id="drvGo"></button>' : ''}<button class="btn small" id="drvRe">Check again</button>${old ? `<button class="btn small ghost" id="drvAll">${drv.all ? 'Show only new videos' : `Show analysed and hidden (${old})`}</button>` : ''}</div>
     <p class="muted small">Big slow-motion clips take a while to download on mobile data. Videos are only read from Drive: the analysis runs on this phone.</p>`;
-  const count = () => { const n = box.querySelectorAll('[data-on]:checked').length, b = $('#drvGo'); if (b) { b.textContent = n === 1 ? 'Analyse 1 video' : `Analyse ${n} videos`; b.disabled = !n; } };
+  const count = () => {
+    const on = [...box.querySelectorAll('.vrow')].filter(r => r.querySelector('[data-on]').checked).map(r => drv.files.find(f => f.id === r.dataset.id));
+    const n = on.length, p = on.filter(f => f?.photo).length, v = n - p, b = $('#drvGo');
+    if (b) { b.textContent = !p ? (n === 1 ? 'Analyse 1 video' : `Analyse ${n} videos`) : !v ? (p === 1 ? 'Read 1 photo' : `Read ${p} photos`) : `Analyse ${v} video${v === 1 ? '' : 's'} and ${p} photo${p === 1 ? '' : 's'}`; b.disabled = !n; }
+  };
   count();
   box.querySelectorAll('.vrow').forEach(row => {
     const id = row.dataset.id;
@@ -1198,7 +1235,7 @@ async function driveWatch(row, f, reopen) {
     if (drv.loading === f.id) return;
     if (!driveTokenOk()) return drawDrive();
     drv.loading = f.id;
-    box.innerHTML = `<p class="muted small"><span>Loading the video…</span> <b>0%</b></p>`;
+    box.innerHTML = `<p class="muted small"><span>${f.photo ? 'Loading the photo…' : 'Loading the video…'}</span> <b>0%</b></p>`;
     const pct = box.querySelector('b');
     try { drv.got[f.id] = await gdrive.download(driveCfg.token, f, { onProgress: p => { pct.textContent = Math.round(p * 100) + '%'; } }); }
     catch (e) {
@@ -1209,6 +1246,7 @@ async function driveWatch(row, f, reopen) {
     if (drv.open !== f.id || !box.isConnected) return;
   }
   const url = drv.url[f.id] ||= URL.createObjectURL(drv.got[f.id]);
+  if (f.photo) { box.innerHTML = `<img class="vphoto" src="${esc(url)}" alt="${esc(f.name)}">`; box.querySelector('img').addEventListener('error', () => { box.innerHTML = '<p class="muted small">This browser can\'t show this photo (iPhone HEIC photos open in Safari). It can still be read on the iPhone.</p>'; }); return; }
   box.innerHTML = `<video src="${esc(url)}" controls playsinline ${reopen ? '' : 'autoplay'} muted preload="metadata"></video>`;
 }
 const driveForget = id => { if (drv.url[id]) URL.revokeObjectURL(drv.url[id]); delete drv.url[id]; delete drv.got[id]; if (drv.open === id) drv.open = null; };
@@ -1222,14 +1260,15 @@ async function driveAnalyse(chosen) {
   let lastId = null, made = 0, readAny = false;
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi], token = driveCfg.token;
-    const files = g.items.map(f => ({ name: f.name, date: f.created, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
+    const files = g.items.map(f => ({ name: f.name, date: f.created, photo: !!f.photo, type: f.type, load: (onProgress, signal) => drv.got[f.id] ? Promise.resolve(drv.got[f.id]) : gdrive.download(token, f, { onProgress, signal }) }));
     const res = await run(files, { club: g.club, stay: true, title: groups.length > 1 ? g.club : '', keepLog: gi > 0 });
     if (res === 'busy') return;
     if (res === 'cancelled' || res === 'error') break;
     const sid = res.startsWith('done:') ? res.slice(5) : null;
     if (res === 'read') readAny = true;
     if (sid) { lastId = sid; made++; }
-    for (const f of g.items) { (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club }; driveForget(f.id); }
+    // a photo this browser couldn't open stays new, so it can be read on the phone
+    for (const f of g.items) { if (f.photo && runLog.some(x => x.photo && x.video === f.name && x.error)) continue; (driveCfg.done ||= {})[f.id] = { at: Date.now(), session: sid, club: g.club }; driveForget(f.id); }
     await saveKV('drive', driveCfg);
   }
   if (readAny) { if ($('#drvList')) drawDrive(); drawRx(); $('#rxCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); if (lastId) toast(made > 1 ? `${made} sessions saved; open them from Progress` : 'Swing session saved; open it from Progress'); return; }
@@ -1421,7 +1460,7 @@ function renderData() {
   </section>
 
   <section class="card" id="drvSetup"><h2>Swing videos from Google Drive</h2>
-    <p class="muted">Save swing videos to one Google Drive folder, from your phone or a computer. The Analyze tab then lists the new ones, you pick the club for each, and they are analysed on this phone. The app can only read your Drive (it never changes or uploads anything), and the Google sign-in stays on this phone.</p>
+    <p class="muted">Save swing videos to one Google Drive folder, from your phone or a computer. The Analyze tab then lists the new ones, you pick the club for each, and they are analysed on this phone. Photos or screenshots of the RangeX shot numbers in the same folder are read too and saved to Practice. The app can only read your Drive (it never changes or uploads anything), and the Google sign-in stays on this phone.</p>
     ${driveReady() ? `<p>Folder: <b>${esc(driveCfg.folderName)}</b> <span class="muted small">${Object.keys(driveCfg.done || {}).length} videos analysed</span></p>
       ${driveCfg.error ? `<p class="qfb bad">${esc(driveCfg.error)}</p>` : ''}
       <div class="row"><a class="btn small primary" href="#analyze">See new videos</a><button class="btn small" id="drvEdit">Change settings</button> <button class="btn small danger" id="drvOff">Disconnect</button></div>` : driveCfg?.error ? `<p class="qfb bad">${esc(driveCfg.error)}</p>` : ''}
