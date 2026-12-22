@@ -638,13 +638,18 @@ export function screenColours(canvas) {
 }
 // A photo or screenshot of the screen: the numbers and the club, in the same shape readVideo returns (one frame, so
 // the club is at best "likely"). { none, colours } when it isn't the RangeX shot screen.
-export async function readImage(file, { hint, shape } = {}) {
+// A picture as a canvas, longest side at most 1920 px.
+export async function pictureCanvas(file) {
   const bmp = await openPicture(file);
   const bw = bmp.width || bmp.naturalWidth, bh = bmp.height || bmp.naturalHeight;
   const s = Math.min(1, 1920 / Math.max(bw, bh));
   const canvas = OffscreenCanvasOr(bw * s, bh * s);
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(bmp, 0, 0, canvas.width, canvas.height);
   bmp.close?.();
+  return canvas;
+}
+export async function readImage(file, { hint, shape, canvas } = {}) {
+  canvas ||= await pictureCanvas(file);
   const colours = screenColours(canvas);
   if (!colours.yes) { freeCanvas(canvas); return { none: true, colours, size: [canvas.width, canvas.height] }; }
   readGrid.shape = shape || null; readGrid.hint = hint || null;

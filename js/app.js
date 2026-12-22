@@ -4,6 +4,7 @@ import * as store from './store.js';
 import * as imp from './imports.js';
 import * as repoSync from './sync.js';
 import * as gdrive from './drive.js';
+import * as claude from './claude.js';
 import * as screen from './screenread.js';
 import * as anim from './anim.js';
 import * as i18n from './i18n.js';
@@ -15,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-a';
+export const VERSION = '2026.12.22-b';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -32,6 +33,7 @@ let driveCfg = null; // { clientId, folderId, folderName, token, exp, done:{file
 const CLUB_LIST = ['Driver', '3-wood', 'Hybrid', '4-iron', '5-iron', '6-iron', '7-iron', '8-iron', '9-iron', 'Wedge'];
 let runLog = []; // what happened to each video in the last analysis (for "Copy details for Claude"); kept in kv lastRun
 let rxPending = []; // shot numbers read from videos of the RangeX screen, waiting for the user to check them (kv rxPending)
+let claudeCfg = null; // { key, on, used: { in, out, n } }: the owner's Anthropic API key for Claude reading the numbers and coaching (stays on this device, never in backups)
 let syncCfg = null; // { repo, path, token, last, error }: sync from the owner's data repo (token stays on this device, never in backups)
 const liveClips = new Map(); // key -> File (videos analysed in this visit)
 let busy = null;
@@ -47,6 +49,7 @@ async function boot() {
     rangeSessions = (await store.get('kv', 'range')) || [];
     syncCfg = (await store.get('kv', 'sync')) || null;
     driveCfg = (await store.get('kv', 'drive')) || null;
+    claudeCfg = (await store.get('kv', 'claude')) || null;
     rxPending = (await store.get('kv', 'rxPending')) || [];
     const lr = await store.get('kv', 'lastRun');
     if (lr?.videos?.length && Date.now() - lr.at < 3 * 86400000) { runLog = lr.videos; Object.assign(job, { title: 'Last analysis', text: new Date(lr.at).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ` · app ${lr.version}`, p: 1 }); }
@@ -276,6 +279,29 @@ function cancelRun() {
   paintJob();
 }
 
+// ---------------- Claude (opt-in) ----------------
+const claudeOn = () => !!(claudeCfg?.key && claudeCfg.on !== false);
+async function claudeUsed(u) {
+  if (!claudeCfg || !u) return;
+  const t = claudeCfg.used ||= { in: 0, out: 0, n: 0 };
+  t.in += u.in; t.out += u.out; t.n++; await saveKV('claude', claudeCfg);
+}
+// Claude's reading of the screen -> the same shape as the on-device reader's. The fields Claude wasn't sure of are
+// marked unsure; a doubtful carry or speed sends the shot to the review card (as do numbers that fail the cross-checks).
+function rxFromClaude(r) {
+  const values = {};
+  for (const k of claude.SCREEN_KEYS) if (Number.isFinite(r.values[k])) values[k] = { v: r.values[k], sure: !r.unclear.includes(k) };
+  const club = screen.clubFromScreen(r.clubText);
+  return { values, frames: 1, club, clubSure: !!club, clubLikely: !!club, clubText: r.clubText, clubTexts: [r.clubText], by: 'claude',
+    metres: r.unit === 'yd' ? false : r.unit === 'm' ? true : undefined, needsCheck: ['carry', 'clubSpeed', 'ballSpeed'].some(k => r.unclear.includes(k)) };
+}
+async function claudeScreen(src, lg) {
+  const r = await claude.readScreen(claudeCfg.key, claude.toJpeg(src));
+  await claudeUsed(r.usage);
+  lg.claude = { model: r.model, screen: r.screen, club: r.clubText, unit: r.unit, unclear: r.unclear, tokens: r.usage };
+  return { r, pic: 'data:image/jpeg;base64,' + claude.toJpeg(src, 520, 0.8) };
+}
+
 async function run(files, opts = {}) {
   if (!opts.keepLog) runLog = [];
   const club = opts.club || settings.club;
@@ -318,12 +344,13 @@ async function run(files, opts = {}) {
     if (fromScreen && !clubNotes.includes(fromScreen)) clubNotes.push(fromScreen);
     // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
     let shotRec = null;
-    if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size) {
-      shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres: settings.rxMetres !== false, date: imp.dayKey(when) });
+    const metres = rx.metres ?? settings.rxMetres !== false;
+    if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size && !rx.needsCheck) {
+      shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres, date: imp.dayKey(when) });
       const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
       rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
     } else {
-      rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres: settings.rxMetres !== false, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+      rxPending.push({ id: uid(), name: file.name, date: when, club: shotClub, metres, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
       await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
     }
     return { shotRec, shotClub, listClub, vals };
@@ -343,15 +370,29 @@ async function run(files, opts = {}) {
         const lg = { video: file.name || `picture ${ci + 1}`, photo: true, mb: file.size ? +(file.size / 1e6).toFixed(1) : null, picked: club };
         runLog.push(lg);
         status('Reading the shot numbers…');
-        let rx = null;
-        try { rx = await screen.readImage(file, { hint: settings.rxPhoto, shape: settings.rxGrid }); }
-        catch (e) { if (e && e.name === 'AbortError') throw e; lg.error = String(e && e.message || e); }
+        let rx = null, canvas = null;
+        try { canvas = await screen.pictureCanvas(file); } catch (e) { lg.error = String(e && e.message || e); }
+        if (canvas && claudeOn()) { // Claude reads the picture; the on-device reader only if Claude can't be reached
+          const colours = screen.screenColours(canvas);
+          if (colours.yes) {
+            status('Claude is reading the shot numbers…');
+            try {
+              const { r, pic } = await claudeScreen(canvas, lg);
+              rx = r.screen ? { ...rxFromClaude(r), colours, pic } : { none: true, colours: { ...colours, yes: false, claude: 'not a shot screen' } };
+            } catch (e) { lg.claudeError = e.message; }
+          } else rx = { none: true, colours };
+          if (!live()) return 'cancelled';
+        }
+        if (canvas && !rx) {
+          try { rx = await screen.readImage(file, { hint: settings.rxPhoto, shape: settings.rxGrid, canvas }); }
+          catch (e) { if (e && e.name === 'AbortError') throw e; lg.error = String(e && e.message || e); }
+        }
         if (!live()) return 'cancelled';
         if (rx) { lg.screen = rx.colours; lg.read = rx.tries; }
         if (rx?.none) { lg.kind = rx.colours?.yes ? 'screen' : 'not RangeX'; lg.rx = rx.colours?.yes ? 'shot panel not readable' : undefined; continue; }
         if (!rx) continue;
         if (rx.panel) { settings.rxPhoto = rx.panel; saveKV('settings', settings); } // photos are framed apart from videos
-        lg.rx = { clubPic: rx.clubPic, frames: 1, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: false, likely: rx.clubLikely };
+        lg.rx = { by: rx.by || 'phone', clubPic: rx.clubPic, frames: 1, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely };
         const { shotRec } = await keepShot(rx, file, files[ci].date || file.lastModified || Date.now(), lg);
         if (shotRec) lg.shotNums = { club: shotRec.club, carry: shotRec.carry, clubSpeed: shotRec.clubSpeed };
         if (!files.slice(ci + 1).some(f => f.photo || gdrive.isPhoto(f))) await screen.stopEngine(); // free the text reader before any body tracking
@@ -371,6 +412,19 @@ async function run(files, opts = {}) {
         lg.read = rx?.tries; if (rx?.none) { lg.readSize = rx.size; rx = null; }
         lg.rx = rx ? { clubPic: rx.clubPic, frames: rx.frames, numbers: Object.values(rx.values).filter(x => Number.isFinite(x.v)).length, clubRead: rx.clubTexts, club: rx.club, sure: rx.clubSure, likely: rx.clubLikely, speed: rx.speed } : 'shot panel not readable';
         if (rx?.panel) { settings.rxPanel = rx.panel; if (rx.gridShape) settings.rxGrid = rx.gridShape; saveKV('settings', settings); } // next video: look there first, with the grid's shape
+        if (claudeOn()) { // Claude reads the numbers and the club off one clear frame; the phone's reading still places the replays
+          status('Claude is reading the shot numbers…');
+          try {
+            await seek(v, rx?.tries?.find(x => x.ok)?.t ?? (v.duration || 0) * 0.5);
+            const { r, pic } = await claudeScreen(v, lg);
+            if (r.screen) {
+              const c = rxFromClaude(r);
+              rx = rx ? { ...rx, values: c.values, club: c.club || rx.club, clubSure: c.club ? true : rx.clubSure, clubLikely: c.club ? true : rx.clubLikely, metres: c.metres, needsCheck: c.needsCheck, by: 'claude' } : { ...c, pic, track: [], speed: 4 };
+              lg.rx = { by: 'claude', ...(typeof lg.rx === 'object' ? lg.rx : {}), numbers: Object.keys(c.values).length, club: rx.club, sure: rx.clubSure };
+            }
+          } catch (e) { if (e && e.name === 'AbortError') throw e; lg.claudeError = e.message; }
+          if (!live()) { closeVideo(v); return 'cancelled'; }
+        }
         // clearly the RangeX screen but unreadable: tracking a body over the whole video would only find the small
         // golfer in the replay and judge a wrong swing, so stop here and say so
         if (!rx && scr.at.every(a => a[1] > 0.12 && a[2] > 0.01)) { lg.kind = 'screen'; closeVideo(v); continue; }
@@ -604,6 +658,68 @@ function rescore(session) {
     usableCount: usable.length, practiceCount: session.swings.length - real.length });
 }
 
+// ---------------- Claude coach (opt-in) ----------------
+function coachHTML(c) {
+  const t = c.top_fix || {};
+  return `<p class="eyebrow">Claude coach</p><h2>${esc(c.headline)}</h2><p>${esc(c.what_happened)}</p>
+    <div class="dline"><b>Fix</b><p>${esc(t.title)}. ${esc(t.why)}</p></div>
+    <div class="dline"><b>Feel</b><p>${esc(t.feel)}</p></div>
+    <div class="dline"><b>Drill</b><p>${esc(t.drill)}${t.reps ? ` (${esc(t.reps)})` : ''}</p></div>
+    <div class="dline"><b>You've fixed it when</b><p>${esc(t.check)}</p></div>
+    ${(c.also || []).length ? `<details><summary>Also</summary><ul>${c.also.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+    ${c.agree_with_app ? `<p class="muted small">${esc(c.agree_with_app)}</p>` : ''}${c.caveats ? `<p class="muted small">${esc(c.caveats)}</p>` : ''}`;
+}
+function coachCard(s) {
+  if (s.coach?.c) return `<section class="card coach" id="coachCard">${coachHTML(s.coach.c)}<p class="muted small">${esc(fmtDate(s.coach.at))}${claudeOn() ? ' · <button class="linkbtn" id="coachGo">Ask again</button>' : ''}</p></section>`;
+  if (claudeOn()) return `<section class="card coach" id="coachCard"><h3>Want a second opinion?</h3><p class="muted small">Claude looks at this swing's ${s.sim ? 'key frames, numbers and ball data' : 'key frames and numbers'} and writes a coach's read (about 5 to 10 cents).</p><button class="btn" id="coachGo">Ask Claude coach</button><div id="coachOut"></div></section>`;
+  return '';
+}
+// The session in words and numbers for the coach, plus the key frames of the clearest swing from each angle.
+function coachPayload(s, twin, ball, prios, simNotes, usualSpeed) {
+  const lines = [], frames = [];
+  const one = (x, tag) => {
+    const S = x.summary || {};
+    lines.push(`${tag} (${x.view === 'fo' ? 'face on' : 'down the line'}), ${x.usableCount ?? x.swingCount} swing(s) averaged${x.sim ? ', measured from the simulator\'s replay filmed off its screen' : ''}:`);
+    for (const k of Object.keys(METRIC_INFO)) {
+      if (!S[k]) continue;
+      const info = METRIC_INFO[k];
+      lines.push(`- ${info.label}: ${fmtMetric(k, S[k].mean)}${S[k].n > 1 ? ` (varies ±${fmtMetric(k, S[k].std).replace(/^-/, '')})` : ''}${info.good ? `; target ${info.good[0]} to ${info.good[1]}${info.unit || ''}` : ''}`);
+    }
+    if ((x.faults || []).length) lines.push(`Faults the app flagged: ${x.faults.map(f => `${PLAIN[f.id] || FAULTS[f.id]?.name || f.id} (severity ${f.severity})`).join('; ')}`);
+    const w = x.swings.find(w => w.shots?.top && !shot.isPractice(w)) || x.swings.find(w => w.shots?.top);
+    if (w) for (const k of ['address', 'top', 'impact', 'finish', 'path']) if (w.shots[k]) frames.push({ label: `${tag}, ${k === 'path' ? 'hand path (blue backswing, red downswing; estimated)' : k}:`, b64: w.shots[k] });
+  };
+  lines.push(`Golfer: ${s.handed === 'left' ? 'left' : 'right'}-handed, club ${ball?.club || s.club}. Distances in ${U() === 'm' ? 'metres' : 'yards'}. Torso length (TL) is about 50 cm.`);
+  one(s, 'Angle 1'); if (twin) one(twin, 'Angle 2');
+  if (prios?.length) lines.push(`The app's #1 fix: ${PLAIN[prios[0].id] || FAULTS[prios[0].id]?.name || prios[0].id}.`);
+  if (ball) {
+    const d = v => Number.isFinite(v) ? `${dist(v)} ${U()}` : 'not read';
+    const side = v => Number.isFinite(v) ? `${Math.abs(v).toFixed(1)}° ${v > 0 ? 'right' : v < 0 ? 'left' : ''}`.trim() : 'not read';
+    lines.push(`RangeX measured (this swing): carry ${d(ball.carry)}, total ${d(ball.total)}, club speed ${ball.clubSpeed ?? '?'} mph, ball speed ${ball.ballSpeed ?? '?'} mph, smash ${ball.smash ?? '?'}, launch ${ball.launch ?? '?'}°, spin ${ball.spin ?? '?'} rpm, attack ${ball.attack ?? '?'}°, club path ${side(ball.path)}, face ${side(ball.face)}, face to path ${side(ball.faceToPath)}, launch direction ${side(ball.launchDir)}.`);
+    if (usualSpeed) lines.push(`The golfer's usual club speed with this club: ${usualSpeed} mph.`);
+    if (simNotes?.length) lines.push(`The app's ball-and-body notes: ${simNotes.map(n => n.title).join('; ')}.`);
+  }
+  lines.push(`Write your coach's read of this swing${i18n.lang === 'ko' ? ', in Korean' : i18n.lang === 'zh' ? ', in Simplified Chinese' : ''}.`);
+  return { text: lines.join('\n'), frames };
+}
+function wireCoach(s, payload) {
+  const b = $('#coachGo'); if (!b) return;
+  b.addEventListener('click', async () => {
+    b.disabled = true; b.textContent = 'Claude is looking at your swing…';
+    try {
+      const r = await claude.coachSwing(claudeCfg.key, payload());
+      await claudeUsed(r.usage);
+      s.coach = { at: Date.now(), model: r.model, c: r.coach };
+      await store.put('sessions', s);
+      $('#coachCard').outerHTML = coachCard(s);
+      wireCoach(s, payload);
+    } catch (e) {
+      b.disabled = false; b.textContent = 'Ask Claude coach';
+      const out = $('#coachOut') || $('#coachCard'); out.insertAdjacentHTML('beforeend', `<p class="qfb bad">${esc(e.message)}</p>`);
+    }
+  });
+}
+
 async function renderSession(id) {
   const s = sessions.find(x => x.id === id);
   if (!s) { view.innerHTML = '<div class="card empty"><h2>Session not found</h2><a class="btn" href="#progress">Back</a></div>'; return; }
@@ -648,6 +764,8 @@ async function renderSession(id) {
   ${top ? doThisCard(top, S, simNotes, s)
     : '<section class="card dothis"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
 
+  ${coachCard(s)}
+
   ${ball ? simCard(ball, simNotes, s, twin) : ''}
 
   <section class="card">
@@ -689,6 +807,7 @@ async function renderSession(id) {
     $('#strip').innerHTML = ['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k} position" src="${rep.shots[k]}"><figcaption>${k[0].toUpperCase() + k.slice(1)}</figcaption></figure>`).join('');
     $('#paths').innerHTML = best.map((w, i) => `<figure><img alt="hand path swing ${i + 1}" src="${w.shots.path}"><figcaption>Swing ${s.swings.indexOf(w) + 1}</figcaption></figure>`).join('');
   }
+  wireCoach(s, () => coachPayload(s, twin, ball, prios, simNotes, usualSpeed));
   // per-swing chart
   const chartKeys = ['tempo', 'downswing_s', 'backswing_s', 'spine_loss_impact', 'pelvis_to_ball', 'path_offset', 'head_down_impact', 'hip_sway_top', 'hip_slide_impact', 'lead_arm_top'].filter(k => S[k]);
   let ck = chartKeys[0];
@@ -1430,7 +1549,7 @@ function renderData() {
   const C = courseHTML();
   view.innerHTML = `<h1>Data &amp; settings</h1>
   <p class="muted">Connections, your Arccos stats and club distances, app settings and backups. Everything stays on this device.</p>
-  <nav class="scroll jump">${[['set', 'Settings'], ['syncCard', 'Data repo'], ['drvSetup', 'Google Drive'], ['arc', 'Arccos'], ['clubsCard', 'Clubs'], ['pract', 'Practice shots'], ['help', 'Something wrong?']].map(([i, t]) => `<a href="#data" data-jump="${i}">${t}</a>`).join('')}</nav>
+  <nav class="scroll jump">${[['set', 'Settings'], ['syncCard', 'Data repo'], ['claudeCard', 'Claude'], ['drvSetup', 'Google Drive'], ['arc', 'Arccos'], ['clubsCard', 'Clubs'], ['pract', 'Practice shots'], ['help', 'Something wrong?']].map(([i, t]) => `<a href="#data" data-jump="${i}">${t}</a>`).join('')}</nav>
 
   <section class="card" id="set"><h2>App settings</h2><div class="opts">
     <label class="f">Distances in<select id="s-units"><option value="m">metres</option><option value="yd">yards</option></select></label>
@@ -1457,6 +1576,24 @@ function renderData() {
         <li>Generate the token, copy it (it starts with github_pat_) and paste it above.</li>
       </ol><p class="muted small">The token can only read that one repo. If you lose your phone, delete the token on GitHub.</p></details>
     </div>
+  </section>
+
+  <section class="card" id="claudeCard"><h2>Claude: exact numbers and a coach's read</h2>
+    <p class="muted">With your own Anthropic API key, Claude reads the RangeX numbers and club off each photo or video (so you don't have to check them), and the swing report gets an "Ask Claude coach" button. Only a still of the screen, or a swing's numbers and key frames, is sent to Anthropic, never your videos. The key stays on this phone and is not included in backups.</p>
+    ${claudeCfg?.key ? `<p><b>Key added</b> <span class="muted small">…${esc(claudeCfg.key.slice(-4))}</span></p>
+      <label class="check"><input type="checkbox" id="clOn" ${claudeOn() ? 'checked' : ''}> Use Claude to read the RangeX numbers</label>
+      <p class="muted small">${claudeCfg.used?.n ? `Used ${claudeCfg.used.n} time${claudeCfg.used.n === 1 ? '' : 's'} on this phone, about $${claude.costOf(claudeCfg.used).toFixed(2)} so far.` : 'Not used yet.'} A shot costs about one cent, a coach's read about five to ten cents.</p>
+      <div class="row"><button class="btn small" id="clTest">Test the key</button><button class="btn small" id="clEdit">Change key</button> <button class="btn small danger" id="clOff">Remove key</button></div>` : ''}
+    <div id="clForm" ${claudeCfg?.key ? 'hidden' : ''}>
+      <div class="opts"><label class="f">Anthropic API key<input id="clKey" type="password" autocomplete="off" placeholder="sk-ant-…"></label></div>
+      <div class="row"><button class="btn primary" id="clGo">Save and test</button></div>
+      <details><summary>How to get a key (3 minutes)</summary><ol>
+        <li>On platform.claude.com, sign in (or make an account), and add a little credit under Billing (5 dollars lasts hundreds of shots).</li>
+        <li>Under Settings, Limits, you can set a monthly spend limit, for example 10 dollars.</li>
+        <li>Under API keys, choose Create key, name it Swing Lab, copy it (it starts with sk-ant-) and paste it above.</li>
+      </ol><p class="muted small">Anyone with the key can spend your credit: keep it on this phone only. If you lose the phone, delete the key on platform.claude.com.</p></details>
+    </div>
+    <div id="clOut"></div>
   </section>
 
   <section class="card" id="drvSetup"><h2>Swing videos from Google Drive</h2>
@@ -1578,6 +1715,28 @@ function renderData() {
     });
   });
   wireSync(() => renderData());
+  const clOut = (t, bad) => { $('#clOut').innerHTML = `<p class="qfb ${bad ? 'bad' : 'good'}">${esc(t)}</p>`; };
+  const clTest = async (key, b) => {
+    b.disabled = true; const was = b.textContent; b.textContent = 'Testing…';
+    try { const u = await claude.ping(key); if (claudeCfg?.key === key) await claudeUsed(u); return true; }
+    catch (e) { clOut(e.message, true); return false; }
+    finally { b.disabled = false; b.textContent = was; }
+  };
+  $('#clGo')?.addEventListener('click', async e => {
+    const key = $('#clKey').value.trim();
+    if (!claude.looksLikeKey(key)) { clOut('That doesn\'t look like an Anthropic API key (it starts with sk-ant-).', true); return; }
+    if (!(await clTest(key, e.currentTarget))) return;
+    claudeCfg = { ...(claudeCfg || {}), key, on: true, used: claudeCfg?.used || { in: 0, out: 0, n: 0 } };
+    await saveKV('claude', claudeCfg); toast('Claude is connected'); renderData(); $('#claudeCard')?.scrollIntoView({ block: 'start' });
+  });
+  $('#clTest')?.addEventListener('click', async e => { if (await clTest(claudeCfg.key, e.currentTarget)) clOut('The key works.'); });
+  $('#clOn')?.addEventListener('change', async e => { claudeCfg.on = e.target.checked; await saveKV('claude', claudeCfg); });
+  $('#clEdit')?.addEventListener('click', () => { $('#clForm').hidden = false; $('#clKey').focus(); });
+  $('#clOff')?.addEventListener('click', async () => {
+    const b = $('#clOff');
+    if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to remove'; return; }
+    claudeCfg = null; await store.del('kv', 'claude').catch(() => {}); toast('Removed. The key was deleted from this phone.'); renderData();
+  });
   $('#diagSend2')?.addEventListener('click', e => sendDiag(e.currentTarget));
   $('#syncEdit')?.addEventListener('click', () => { $('#syncForm').hidden = false; $('#syTok').focus(); });
   $('#syncOff')?.addEventListener('click', async () => {

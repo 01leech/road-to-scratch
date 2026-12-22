@@ -284,3 +284,4 @@ textarea::placeholder{opacity:.45;font-style:italic}
 .vres .tx{flex:1;display:flex;flex-direction:column}.vres .go{display:flex;gap:6px;flex:none}
 .pagetitle{margin:4px 0 12px}
 .big-verdict{font-size:18px;font-weight:700;margin:6px 0}.eyebrow{font-size:13px;font-weight:800;color:var(--flag);margin:0}
+.linkbtn{background:none;border:0;padding:0;color:var(--green2);text-decoration:underline;font:inherit;cursor:pointer}.coach{border-left:4px solid var(--green2)}
