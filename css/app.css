@@ -243,6 +243,7 @@ a.back{display:inline-flex;align-items:center;min-height:44px;font-weight:700}
 .do{border-top:1px solid rgba(255,255,255,.16);padding:10px 0}.do>b{display:block;color:#F5C518;font-size:14px}.do p{margin:2px 0;font-size:17px;line-height:1.4}
 .dothis details summary{min-height:44px;display:flex;align-items:center;font-weight:700;cursor:pointer;color:#fff}
 .dothis .why{color:#CFE3D8}.dothis .more{border-top:1px solid rgba(255,255,255,.16);margin-top:6px}
+.dothis .tag{background:rgba(255,255,255,.18);color:#fff}.dothis .tag.warn{background:#F5C518;color:#2A2000}.dothis .fix h4,.dothis .drill em{color:#F5C518}
 .dothis .fix,.dothis .fix p,.dothis .fix li{color:#EAF3EE}.dothis .drill{background:rgba(0,0,0,.18);color:#fff}
 .story .st{font-size:18px;line-height:1.4;margin:6px 0}.story b.ball{color:var(--blue)}.story b.body{color:var(--flag)}.story .st span{color:var(--muted);font-size:15px}
 .big3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}.big3 div{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column}

@@ -1,4 +1,4 @@
-import { analyze, summarize, diagnose } from './analysis.js';
+import { analyze, summarize, diagnose, retime, remeasure, RULES } from './analysis.js';
 import { FAULTS, METRIC_INFO, STAT_FIELDS, DEFAULT_CLUBS, priorities, courseInsights, practicePlan, PLAIN, KEY_METRIC, plainValue } from './coach.js';
 import * as store from './store.js';
 import * as imp from './imports.js';
@@ -16,7 +16,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-d';
+export const VERSION = '2026.12.22-e';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -61,6 +61,7 @@ async function boot() {
   new MutationObserver(() => anim.mountAll(view)).observe(view, { childList: true, subtree: true });
   window.addEventListener('hashchange', route);
   route();
+  setTimeout(() => remeasureOld().then(n => { if (n && !busy && scrollY < 60 && /^#?(session-|progress|$)/.test(location.hash)) route(); }), 1500);
   i18n.start().catch(e => console.error(e));
   const lp = $('#lang'); lp.value = i18n.lang;
   lp.addEventListener('change', () => i18n.setLang(lp.value));
@@ -687,6 +688,13 @@ async function analyseFiles(files, opts = {}) {
         const cls = shot.routine(shot.classify(res.swings, tr.fps, hits, balls), info);
         const near = t => { const h = (hits || []).map(h => ({ dt: +(h.t - t).toFixed(3), ratio: Math.round(h.ratio), lvl: h.level })).sort((p, q) => Math.abs(p.dt) - Math.abs(q.dt))[0]; return h ? { dt: h.dt, ratio: h.ratio, rel: +(h.lvl / Math.max(...hits.map(x => x.level))).toFixed(2) } : null; };
         res.swings.forEach((sw, i) => { const b = balls[i]; sw.shot = { ...cls[i], ev: { t: +info[i].t.toFixed(2), speed: info[i].speed, click: near(info[i].t), clicks: hits ? hits.length : null, ballGone: b.found ? b.gone : null }, sound: !!aud, ball: b.found ? { x: Math.round(b.x), y: Math.round(b.y), r: +b.r.toFixed(1) } : null }; });
+        // exact contact: the frame the ball leaves, else the click of the strike; the hands' lowest point is only close
+        for (let i = 0; i < res.swings.length; i++) {
+          const sw = res.swings[i]; if (shot.isPractice(sw)) continue;
+          const off = balls[i].gone ? await shot.ballLeaves(v, sw, tr.fps, balls[i], seek).catch(() => null) : null;
+          if (!live()) { closeVideo(v); return 'cancelled'; }
+          if (!retime(tr.frames, sw, tr.fps, res.view, off, 'ball')) retime(tr.frames, sw, tr.fps, res.view, shot.clickFrame(sw, tr.fps, hits), 'sound');
+        }
       }
       for (const sw of res.swings) {
         sw.clip = ci;
@@ -817,7 +825,7 @@ function doThisCard(top, S, simNotes, s) {
   const d = f.drills[0], sn = simNotes.find(n => n.fault === top.id && n.check);
   return `<section class="card dothis"><p class="eyebrow">Fix #1 · ${top.severity > 0.5 ? 'big effect' : 'worth fixing'}</p>
     <h2>${esc(PLAIN[top.id] || f.name)}</h2><p class="sub">${esc(f.name)}</p>
-    ${gauge}
+    ${sureLine(top)}${gauge}
     <div class="do"><b>Feel</b><p>${esc(f.feels[0])}</p></div>
     <div class="do"><b>Drill: ${esc(d.name)}</b><p>${esc(d.reps)}</p><details><summary>How to do it</summary><p>${esc(d.how)}</p>${anim.hasDrillAnim(d.name) ? `<div class="anim drill-anim" data-anim="drill:${esc(d.name)}"></div>` : ''}</details></div>
     <div class="do"><b>${sn ? 'Check on RangeX' : 'You\'ve fixed it when'}</b><p>${esc(plainTL(sn ? sn.check : f.verify))}</p></div>
@@ -836,7 +844,7 @@ function fixHTML(id, extra = '') {
     <h4>Feels</h4><ul>${f.feels.map(c => `<li>${esc(c)}</li>`).join('')}</ul>
     <h4>Drills</h4>${f.drills.map(d => `<div class="drill"><b>${esc(d.name)}</b>${anim.hasDrillAnim(d.name) ? `<div class="anim drill-anim" data-anim="drill:${esc(d.name)}"></div>` : ''}${esc(d.how)}<br><em>${esc(d.reps)}</em></div>`).join('')}
     <h4>How to progress</h4><p>${esc(f.progression)}</p>
-    <h4>You've fixed it when</h4><p>${esc(f.verify)}</p>
+    <h4>You've fixed it when</h4><p>${esc(plainTL(f.verify))}</p>
     ${f.statNote ? `<h4>In your Arccos stats</h4><p>${esc(f.statNote)}</p>` : ''}
   </div>`;
 }
@@ -848,8 +856,32 @@ function rescore(session) {
   const usable = base.filter(w => !w.lowConfidence);
   const summary = summarize(usable.length ? usable : base);
   const dx = diagnose(summary, session.view, base);
-  Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], swingCount: session.swings.length,
+  Object.assign(session, { summary, faults: dx.faults, strengths: dx.strengths, skipped: dx.skipped || [], unsure: dx.unsure || [], rules: RULES, swingCount: session.swings.length,
     usableCount: usable.length, practiceCount: session.swings.length - real.length });
+}
+
+// Sessions measured by older rules are measured again from their stored poses, one at a time in the background, so old and
+// new sessions can be compared. A session without stored poses stays as it was.
+async function remeasureOld() {
+  let n = 0;
+  for (const s of [...sessions]) {
+    if ((s.rules || 1) >= RULES || busy) continue;
+    try {
+      const recs = []; for (const c of s.clips || []) recs.push(await store.get('poses', c.key));
+      if (!recs.length || recs.some(q => !q?.frames) || !s.swings.every(w => w.t && recs[w.clip || 0])) continue;
+      recs.forEach((q, i) => remeasure(store.unpackFrames(q.frames), q.fps * (s.clips[i].timeScale || 1), s.view, s.swings.filter(w => (w.clip || 0) === i)));
+      if (!sessions.includes(s)) continue; // deleted meanwhile
+      rescore(s); await store.put('sessions', s); n++;
+    } catch (e) { console.warn('re-measuring', e); }
+    await new Promise(q => setTimeout(q, 30));
+  }
+  return n;
+}
+// How often a fault showed and what agreed, in one line.
+function sureLine(f) {
+  if (!f.checks) return '';
+  const often = f.seen ? `Seen in ${f.seen[0]} of ${f.seen[1]} swings` : 'Seen in this swing';
+  return `<p class="small sure"><span class="tag ${f.sure === 'high' ? 'ok' : 'warn'}">${f.sure === 'high' ? 'Clear' : 'Likely'}</span> <span>${esc(often)}</span>${f.checks.map(c => ` · <span>${esc(c)}</span>`).join('')}</p>`;
 }
 
 // ---------------- One swing in context ----------------
@@ -881,7 +913,8 @@ function coachText(s, { twin, ball, prios, simNotes, usualSpeed }) {
       const info = METRIC_INFO[k];
       lines.push(`- ${info.label}: ${fmtMetric(k, S[k].mean)}${S[k].n > 1 ? ` (varies ±${fmtMetric(k, S[k].std).replace(/^-/, '')})` : ''}${info.good ? `; target ${info.good[0]} to ${info.good[1]}${info.unit || ''}` : ''}`);
     }
-    if ((x.faults || []).length) lines.push(`Faults the app flagged: ${x.faults.map(f => `${PLAIN[f.id] || FAULTS[f.id]?.name || f.id} [${f.id}] (severity ${f.severity}; ${f.evidence || ''})`).join('; ')}`);
+    if ((x.faults || []).length) lines.push(`Faults the app flagged: ${x.faults.map(f => `${PLAIN[f.id] || FAULTS[f.id]?.name || f.id} [${f.id}] (severity ${f.severity}${f.seen ? `; in ${f.seen[0]} of ${f.seen[1]} swings` : ''}${f.checks ? `; signs: ${f.checks.join(', ')}` : ''}; ${f.evidence || ''})`).join('; ')}`);
+    if ((x.unsure || []).length) lines.push(`The app saw but could not confirm (please judge these from the pictures): ${x.unsure.map(u => `${PLAIN[u.id] || u.id} [${u.id}] (${u.evidence} ${u.reason})`).join('; ')}`);
   };
   lines.push(`Golfer: ${s.handed === 'left' ? 'left' : 'right'}-handed, club ${ball?.club || s.club}. Distances in ${U() === 'm' ? 'metres' : 'yards'}. Torso length (TL) is about 50 cm.`);
   one(s, 'Angle 1'); if (twin) one(twin, 'Angle 2');
@@ -902,7 +935,9 @@ async function renderSession(id) {
   const prev = sessions.find(x => x.view === s.view && x.date < s.date);
   const { twin, ball, simNotes, prios } = reportContext(s);
   const top = prios[0];
-  const S = s.summary;
+  const S = s.summary, unsure = (s.unsure || []).filter(u => !prios.some(p => p.id === u.id) && !(s.coach?.c?.fault_checks || []).some(q => q.id === u.id && q.verdict === 'disagree'));
+  const by = k => s.swings.filter(w => w.impactBy === k).length;
+  const timed = [by('ball') && `Impact was timed from the ball leaving in ${by('ball')} of ${s.swingCount} swings.`, by('sound') && `Impact was timed from the sound of the strike in ${by('sound')} of ${s.swingCount} swings.`].filter(Boolean);
   const pracN = s.practiceCount || 0, lowN = Math.max(0, (s.usableCount ?? s.swingCount) < s.swingCount - pracN ? s.swingCount - pracN - s.usableCount : 0);
   const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : w.shot?.by === 'slower' ? 'slower than the swing next to it' : w.shot?.by === 'stepped' ? 'taken away from where you hit the ball' : 'no impact sound and the ball stayed put'))].join('; ');
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
@@ -910,7 +945,7 @@ async function renderSession(id) {
   const kpis = `<div class="kpis">
     ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
     ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing${S.downswing_s.n > 1 && S.downswing_s.std >= 0.005 ? ` ±${S.downswing_s.std.toFixed(2)}` : ''}</span></div>` : ''}
-    ${S.spine_loss_impact ? `<div class="kpi"><b>${S.spine_loss_impact.mean.toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
+    ${S.spine_loss_impact ? `<div class="kpi"><b>${Math.max(0, S.spine_loss_impact.mean).toFixed(1)}°</b><span>Posture lost by impact</span></div>` : ''}
     ${S.hip_slide_impact ? `<div class="kpi"><b>${esc(plainValue('hip_slide_impact', S.hip_slide_impact.mean))}</b><span>Hip shift to lead side (estimate)</span></div>` : ''}
   </div>`;
   const counts = { ok: 0, warn: 0, bad: 0 };
@@ -958,11 +993,15 @@ async function renderSession(id) {
   <details class="card fold" id="chartFold"><summary><div><h3>Swing by swing</h3><span class="muted">Each swing, one measure at a time</span></div></summary>
     <div class="row" id="chartPick"></div><svg class="chart" id="swChart"></svg></details>
 
-  ${prios.length > 1 ? `<section class="card"><h3>Also work on (after #1)</h3>${prios.slice(1).map(p => `<details><summary>${esc(PLAIN[p.id] || FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary><p><b>Measured:</b> ${esc(plainTL(p.evidence))}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
+  ${prios.length > 1 ? `<section class="card"><h3>Also work on (after #1)</h3>${prios.slice(1).map(p => `<details><summary>${esc(PLAIN[p.id] || FAULTS[p.id]?.name || p.id)} <span class="tag ${p.severity > 0.5 ? 'bad' : 'warn'}">${p.severity > 0.5 ? 'Major' : 'Minor'}</span></summary>${sureLine(p)}<p><b>Measured:</b> ${esc(plainTL(p.evidence))}</p>${fixHTML(p.id)}</details>`).join('')}</section>` : ''}
   ${s.strengths.length ? `<section class="card"><h3>What's working</h3><ul>${s.strengths.map(t => `<li>${esc(t)}</li>`).join('')}</ul></section>` : ''}
-  ${lowN || pracN || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
+  ${unsure.length ? `<section class="card" id="unsure"><h3>Not sure yet</h3><p class="muted small">Something was seen, but not enough to call it a fault. Another video, or the other camera angle, will settle it. Don't practise these yet.</p><ul>
+    ${unsure.map(u => `<li><b>${esc(PLAIN[u.id] || u.id)}</b><br><span class="small">${esc(plainTL(u.evidence))}</span><br><span class="small muted">${esc(u.saw ? 'One sign of it, but a second check disagrees' : u.reason[0].toUpperCase() + u.reason.slice(1))}</span></li>`).join('')}
+  </ul></section>` : ''}
+  ${lowN || pracN || timed.length || (s.skipped || []).length ? `<section class="card"><h3>Measurement notes</h3><ul>
     ${pracN ? `<li>${pracN} of ${s.swingCount} swings look like practice swings and are left out of the averages and diagnosis. (<span>${esc(pracWhy)}</span>) Change it under "Watch your swing" if that's wrong.</li>` : ''}
     ${lowN ? `<li>${lowN} of ${s.swingCount} swings were tracked with low confidence (hidden body parts, low frame rate or tracking gaps) and left out of the averages and diagnosis.</li>` : ''}
+    ${timed.map(t => `<li>${esc(t)}</li>`).join('')}
     ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
   </ul></section>` : ''}
   <section class="card"><h3>What a single camera can't see</h3>${s.sim ? '<p class="muted">This swing was measured from the simulator\'s replay filmed off its screen, so the body numbers are a little rougher than from your own tripod video. The club and ball numbers come straight from RangeX.</p>' : ''}<p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
@@ -1653,7 +1692,8 @@ function courseHTML() {
     <div class="row" style="margin-top:10px"><button class="btn small" id="addClub">Add club</button><button class="btn small" id="paste">Paste list</button></div>
     <div id="pasteBox" hidden><p></p><textarea id="pasteText" rows="6" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)" placeholder="Driver, 245, 265&#10;7i, 155, 165"></textarea><button class="btn small primary" id="pasteGo">Import</button></div></section>`,
   backup: `<section class="card"><h3>Backup</h3><p class="muted small">Everything stays on this device. Back it up or move it to another device with a file.</p>
-    <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>` };
+    <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>
+  <p class="muted small">Golfer model: MakeHuman (CC0). Checked against recorded swings: The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.</p>` };
 }
 function wireCourse() {
 

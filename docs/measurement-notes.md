@@ -5,8 +5,32 @@ better. Source: `js/analysis.js`. Tests: `node test/synthetic.mjs`.
 
 **Read this first.** All accuracy figures marked *synthetic* come from the stick-figure generator in
 `test/gen.mjs`, where the true timing is known exactly. Figures marked *estimate* are my engineering judgement
-for real phone video. **The engine has not yet been checked against real swing video with known ground
-truth.** Until it is, treat real-world errors as estimates.
+for real phone video. The engine has been
+checked against filmed computer-golfer swings with known truth (next section), but **not yet against real swing video
+with known ground truth.** Until it is, treat real-world errors as estimates.
+
+## 0. Checked against known swings (rules version 2)
+
+The app's 3D golfer was given one planted fault (or none), filmed by a virtual phone camera at different heights and
+offsets, and tracked by the same pose model the app uses. 28 swings were used to set the rules, 15 more (weaker
+faults, other cameras, shirts and speeds) were kept back.
+
+| | Faults found | Not sure | False faults |
+|---|---|---|---|
+| Kept-back swings (11 faults, 4 clean), old rules | 8 | – | 45 |
+| Kept-back swings, new rules | 10 | 1 | 0 |
+
+One kept-back clean swing was first read from the wrong camera angle because the takeaway was timed far too early; that bug was
+fixed afterwards, so the kept-back set is no longer fully independent. Timing: takeaway about 10 ms, top 20 ms, impact
+25 ms off (median); impact is exact when the ball or the strike's sound gives it. Tempo reads about 10% low.
+Not measurable this way: a slightly short shoulder turn (the pose model sees almost the same width), a slightly
+hunched setup, and the trail knee (reported as "not sure"). The computer golfer is not a real person: clothes, light,
+blur and a real swing's variety are not covered. `test/known-swings.json` keeps 12 of these as a test.
+
+What changed with version 2: posture is measured hips to head (hips to shoulders reads up to 10° off when the shoulders
+turn); setup, top and impact are medians over a few frames; the top is the middle of two readings; a fault needs two
+checks to agree and to show in at least half the swings; `RULES_BY_VIEW` in `js/analysis.js` holds every threshold and
+replaces the older ones quoted in sections 4 and 5.
 
 Units: distances are in torso lengths (TL), the distance from hip centre to shoulder centre at address (about
 45–55 cm on an adult). Angles are in image degrees. Directions assume a right-hander. Left-handers and mirrored
@@ -277,7 +301,7 @@ new thresholds.
 
 ## 6. Main remaining risks
 
-1. **No real-video validation.** Every number above needs checking on real clips with known timing (for
+1. **No real-video validation.** (Computer-golfer check: section 0.) Every number above needs checking on real clips with known timing (for
    example 240 fps reference video with an audible impact). That is the single most valuable next step.
 2. **Hands-based tempo vs. club-based tempo.** The ratio is systematically lower than the Tour Tempo
    convention, by an amount not yet measured. The 3:1 target and the tempo thresholds may need an offset.

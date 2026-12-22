@@ -2,7 +2,9 @@
 // Input: per-frame pose (pixel coords) from pose.js. Output: swings, metrics, faults.
 // Accuracy notes for every metric live in docs/measurement-notes.md.
 
-export const LM = { NOSE: 0, L_SH: 11, R_SH: 12, L_EL: 13, R_EL: 14, L_WR: 15, R_WR: 16,
+// Version of the measuring rules. Sessions measured by an older one are measured again from their stored poses.
+export const RULES = 2;
+export const LM = { NOSE: 0, L_EAR: 7, R_EAR: 8, L_SH: 11, R_SH: 12, L_EL: 13, R_EL: 14, L_WR: 15, R_WR: 16,
   L_HIP: 23, R_HIP: 24, L_KN: 25, R_KN: 26, L_AN: 27, R_AN: 28 };
 
 // Swings whose metrics.confidence is below this are kept in the list (flagged lowConfidence) but left out
@@ -101,6 +103,32 @@ function angleAt(f, a, b, c) { // angle ABC in degrees
 function spineTilt(f, dir = 1) {
   const h = mid(f, LM.L_HIP, LM.R_HIP), s = mid(f, LM.L_SH, LM.R_SH);
   return deg(Math.atan2((s[0] - h[0]) * dir, h[1] - s[1]));
+}
+
+// Middle of the head: between the ears (steadier than the nose, which swings round as the head turns).
+function headC(f) {
+  const a = V(f, LM.L_EAR), b = V(f, LM.R_EAR);
+  if (a >= VIS_MIN && b >= VIS_MIN) return mid(f, LM.L_EAR, LM.R_EAR);
+  return a >= VIS_MIN ? [X(f, LM.L_EAR), Y(f, LM.L_EAR)] : b >= VIS_MIN ? [X(f, LM.R_EAR), Y(f, LM.R_EAR)] : [X(f, LM.NOSE), Y(f, LM.NOSE)];
+}
+// Lean of the hips-to-head line from vertical (deg), positive toward `dir`. The hips-to-shoulders line reads up to 10° off
+// when the shoulders turn (docs/measurement-notes.md), so posture is judged from the head.
+function trunkLean(f, dir = 1) { const h = mid(f, LM.L_HIP, LM.R_HIP), e = headC(f); return deg(Math.atan2((e[0] - h[0]) * dir, h[1] - e[1])); }
+
+// The pose around a key moment: the median of every landmark over frames a..b, so one bad frame can't decide anything.
+function steadyPose(frames, a, b) {
+  const L = []; for (let i = Math.max(0, a); i <= Math.min(frames.length - 1, b); i++) if (frames[i]) L.push(frames[i]);
+  if (L.length < 2) return L[0] || null;
+  const med = g => { const s = L.map(g).filter(Number.isFinite).sort((x, y) => x - y); return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN; };
+  const W = L.filter(f => f.w).length > L.length / 2;
+  return { p: Float32Array.from(L[0].p, (_, k) => med(f => f.p[k])), w: W ? Float32Array.from(L.find(f => f.w).w, (_, k) => med(f => (f.w ? f.w[k] : NaN))) : null };
+}
+// The four poses a swing is measured from.
+function keyPoses(frames, sw, fps) {
+  const near = Math.max(2, Math.round(0.1 * fps)), one = i => frames[nearestValid(frames, i, near)], h = s => Math.round(s * fps);
+  const still = sw.still ?? 0; // frames the hands were still before the takeaway
+  return [steadyPose(frames, sw.address - Math.min(h(0.15), still), sw.address) || one(sw.address), steadyPose(frames, sw.top - h(0.017), sw.top + h(0.017)) || one(sw.top),
+    steadyPose(frames, sw.impact - h(0.01), sw.impact + h(0.01)) || one(sw.impact), one(sw.finish)];
 }
 
 function torso(f) { return dist(mid(f, LM.L_HIP, LM.R_HIP), mid(f, LM.L_SH, LM.R_SH)); }
@@ -212,8 +240,8 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
     const top0 = argmin(hy, lo, imp0 - 1);
     if (top0 === lo && lo > 0 && hy[lo - 1] <= hy[lo]) { reject(imp0, 'downswing longer than 0.75 s (slow motion or not a swing)'); continue; }
     const rise = (hy[imp0] - hy[top0]) / Li;
-    if (rise < (R ? 0.4 : 1.0)) { reject(imp0, `hands rose only ${rise.toFixed(2)} torso lengths (waggle, chip or partial swing)`); continue; }
-    if (!R && hy[top0] > shY[top0] + 0.15 * Li) { reject(imp0, 'hands below shoulder height at the top'); continue; }
+    if (rise < (R ? 0.4 : 0.9)) { reject(imp0, `hands rose only ${rise.toFixed(2)} torso lengths (waggle, chip or partial swing)`); continue; }
+    if (!R && hy[top0] > shY[top0] + 0.3 * Li) { reject(imp0, 'hands below shoulder height at the top'); continue; }
     if (hy[imp0] < hipY[imp0] - (R ? 0.6 : 0.25) * Li) { reject(imp0, 'hands not low enough at impact'); continue; }
     // follow-through: hands rise again after impact
     const fEnd = Math.min(n - 1, imp0 + S(1.2));
@@ -227,7 +255,7 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
     // at address and falls again (toward the top) during a waggle, so walking back from the top we stop at the
     // first clear drop below the running maximum.
     const tx = hxA[top0], ty = hyA[top0];
-    const e = j => Math.hypot(hxA[j] - tx, hyA[j] - ty) / (L[j] || Lmed);
+    const e = j => Math.hypot(hxA[j] - tx, hyA[j] - ty) / Li; // one scale throughout: a torso that reads longer for a moment must not look like hand movement
     const eNoise = noise / Math.sqrt(2 * (2 * K(0.05) + 1)); // jitter of the smoothed two-wrist mean
     const delta = Math.max(0.03, 4 * eNoise);
     const stopDrop = Math.max(0.08, 3 * delta);
@@ -236,7 +264,7 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
     for (let j = top0; j >= wLo; j--) {
       const v = e(j);
       if (v > emax) emax = v;
-      else if (v < emax - stopDrop) { clear = true; jstop = j; break; }
+      else if (v < emax - stopDrop && emax > 0.6 * rise) { clear = true; jstop = j; break; }
     }
     // address level = median of the plateau (frames near the maximum); robust to jitter
     const plateau = [];
@@ -252,15 +280,26 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
     // a still address lasting >= 0.3 s (or a waggle that stopped the walk) means the start is well defined
     let still = 0;
     for (let j = Math.floor(addressT); j >= jstop && Math.abs(e(j) - eA) < 2 * delta; j--) still++;
-    clear = clear || still >= S(0.3);
+    const waggled = clear; clear = clear || still >= S(0.3);
     // ---- sub-frame top and impact ----
     // Top = highest hands (vertical reversal). Robust to an over-the-top move, which pushes the hands outward
     // rather than up. The extremum is flat and asymmetric, hence the two-sided parabola fit on unsmoothed data.
     const top = argmin(hyImp, Math.max(0, top0 - 2), Math.min(n - 1, top0 + 2));
-    const topT = vertexAsym(hyr, top, Math.max(2, Math.round(0.07 * fps)));
+    let topGap = 0; // how far apart the two readings of the top are (frames)
+    let topT = vertexAsym(hyr, top, Math.max(2, Math.round(0.07 * fps)));
+    { // Near the top the hands can hang or drift level for a tenth of a second, and the highest point can fall anywhere
+      // in it. The downswing starts when they leave that spot for good: timed from two distances, as at the takeaway.
+      const k = argmin(sp, Math.max(1, top - S(0.15)), Math.max(1, Math.min(imp0 - S(0.12), top + S(0.2)))), w3 = K(0.02);
+      const px = median(hxr.slice(Math.max(0, k - w3), k + w3 + 1)), py = median(hyr.slice(Math.max(0, k - w3), k + w3 + 1));
+      const off = j => Math.hypot(hxr[j] - px, hyr[j] - py) / Li;
+      const leave = lv => { for (let j = imp0; j > k; j--) if (off(j - 1) < lv) return j - 1 + (lv - off(j - 1)) / ((off(j) - off(j - 1)) || 1); return NaN; };
+      const a1 = leave(0.07), a2 = leave(0.28);
+      // the highest point tends to come early and the leaving time late, so take the middle of the two
+      if (Number.isFinite(a1) && Number.isFinite(a2)) { const late = clamp(2 * a1 - a2, k, a1); topGap = Math.abs(late - topT); topT = (topT + late) / 2; }
+    }
     const impact = argmax(hyImp, Math.max(0, imp0 - 2), Math.min(n - 1, imp0 + 2));
     const impactT = vertex(hyImp, impact);
-    const address = clamp(Math.round(addressT), 0, top - 1);
+    const address = clamp(Math.round(addressT), 0, Math.round(topT) - 1);
 
     const bs = (topT - addressT) / fps, ds = (impactT - topT) / fps, tempo = bs / ds;
     if (!(R ? ds >= 0.05 && ds <= 1.5 : ds >= 0.12 && ds <= 0.7)) { reject(imp0, `downswing ${ds.toFixed(2)} s is outside 0.12–0.7 s`); continue; }
@@ -270,9 +309,9 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
     const near = Math.max(2, Math.round(0.1 * fps));
     if ([address, top, impact, finish].some(k => !frames[nearestValid(frames, k, near)])) { reject(imp0, 'no pose near a key frame'); continue; }
 
-    const sw = { fps, address, top, impact, finish, start: Math.max(0, address - S(0.5)), end: Math.min(n - 1, finish + S(0.4)),
+    const sw = { fps, address, top: Math.round(topT), impact, finish, still, topGap: +(topGap / fps).toFixed(3), start: Math.max(0, address - S(0.5)), end: Math.min(n - 1, finish + S(0.4)),
       t: { address: +addressT.toFixed(3), top: +topT.toFixed(3), impact: +impactT.toFixed(3) } };
-    sw.quality = swingQuality(frames, sw, fps, { handGap, noise, clearAddress: clear, peak });
+    sw.quality = swingQuality(frames, sw, fps, { handGap, noise, clearAddress: clear, setup: still >= S(0.15) ? 1 : waggled ? 0.8 : 0.3, peak });
     if (R) { sw.relaxed = true; sw.peakSpeed = +peak.toFixed(2); }
     swings.push(sw);
     prevEnd = finish;
@@ -284,7 +323,7 @@ export function findSwings(frames, fps, { relaxed: R = false } = {}) {
 // ---------------- per-swing quality ----------------
 // Each group is 0..1. visScore maps MediaPipe visibility to a usable/unusable scale.
 const visScore = v => clamp01((v - 0.35) / 0.4); // 0.35 -> 0, 0.75+ -> 1
-function swingQuality(frames, sw, fps, { handGap, noise, clearAddress, peak }) {
+function swingQuality(frames, sw, fps, { handGap, noise, clearAddress, setup, peak }) {
   const near = Math.max(2, Math.round(0.1 * fps));
   const F = i => frames[nearestValid(frames, i, near)];
   const A = F(sw.address), T = F(sw.top), I = F(sw.impact), Fi = F(sw.finish);
@@ -304,6 +343,8 @@ function swingQuality(frames, sw, fps, { handGap, noise, clearAddress, peak }) {
     feet: visScore(vm([Fi], [LM.L_AN, LM.R_AN, LM.L_HIP, LM.R_HIP])),
     // timing resolution: <=3 frames of downswing is useless, >=12 frames is as good as 2D gets
     timing: clamp01((nd - 3) / 9) * clamp01(1 - 1.2 * gDown) * (clearAddress ? 1 : 0.7),
+    // a real setup in the frame, and feet that stay put going back (if they jump, the skeleton wasn't on the golfer)
+    setup: setup * clamp01(1 - (feetMove(A, T) - 0.25) / 0.25),
     noise: clamp01(1 - (noise - 0.015) / 0.045), // jitter in torso lengths (0.015 ok, 0.06 useless)
     plausible: tempo >= 1.5 && tempo <= 5 ? 1 : 0.6,
     gaps: clamp01(1 - 1.5 * gAll),
@@ -315,18 +356,24 @@ function swingQuality(frames, sw, fps, { handGap, noise, clearAddress, peak }) {
   return q;
 }
 
+// How far the steadier foot moves between two poses, in torso lengths.
+function feetMove(a, b) {
+  const L = torso(a) || 1, m = k => (V(a, k) < VIS_MIN || V(b, k) < VIS_MIN ? NaN : dist([X(a, k), Y(a, k)], [X(b, k), Y(b, k)]) / L);
+  const v = [m(LM.L_AN), m(LM.R_AN)].filter(Number.isFinite); return v.length ? Math.min(...v) : 0;
+}
+
 // ---------------- per-swing metrics ----------------
 export function swingMetrics(frames, sw, fps, view, hx, hy) {
-  const near = Math.max(2, Math.round(0.1 * fps));
-  const F = i => frames[nearestValid(frames, i, near)];
-  const A = F(sw.address), T = F(sw.top), I = F(sw.impact), Fi = F(sw.finish);
+  const [A, T, I, Fi] = keyPoses(frames, sw, fps);
   const L = torso(A) || 1;
+  const hA = headC(A), hT = headC(T), hI = headC(I), shY = f => mid(f, LM.L_SH, LM.R_SH)[1];
   const t = sw.t || { address: sw.address, top: sw.top, impact: sw.impact };
   const m = {
     backswing_s: (t.top - t.address) / fps,
     downswing_s: (t.impact - t.top) / fps,
   };
   m.tempo = m.backswing_s / (m.downswing_s || 1 / fps);
+  m.tempo_err = Math.max(0.4, (1 + m.tempo) / (m.downswing_s || 1 / fps) * (sw.topGap || 0) / 2); // ± from how well the top can be timed
   m.hand_height_top = (mid(T, LM.L_SH, LM.R_SH)[1] - (Y(T, LM.L_WR) + Y(T, LM.R_WR)) / 2) / L; // torso lengths above shoulders
 
   // shoulder/hip turn estimates (3D world landmarks)
@@ -339,17 +386,19 @@ export function swingMetrics(frames, sw, fps, view, hx, hy) {
     // which image side the ball is on: hands hang in front of the hips at address
     const toBall = Math.sign(((X(A, LM.L_WR) + X(A, LM.R_WR)) / 2) - mid(A, LM.L_HIP, LM.R_HIP)[0]) || 1;
     m.toBall = toBall;
-    m.spine_address = spineTilt(A, toBall);
-    m.spine_top = spineTilt(T, toBall);
-    m.spine_impact = spineTilt(I, toBall);
+    m.spine_address = trunkLean(A, toBall);
+    m.spine_top = trunkLean(T, toBall);
+    m.spine_impact = trunkLean(I, toBall);
     m.spine_loss_top = m.spine_address - m.spine_top;
     m.spine_loss_impact = m.spine_address - m.spine_impact;
     // pelvis toward the ball at impact (early extension), torso lengths
     m.pelvis_to_ball = (mid(I, LM.L_HIP, LM.R_HIP)[0] - mid(A, LM.L_HIP, LM.R_HIP)[0]) * toBall / L;
     // head: positive = down / toward ball
-    m.head_down_top = (Y(T, LM.NOSE) - Y(A, LM.NOSE)) / L;
-    m.head_down_impact = (Y(I, LM.NOSE) - Y(A, LM.NOSE)) / L;
-    m.head_to_ball_impact = (X(I, LM.NOSE) - X(A, LM.NOSE)) * toBall / L;
+    m.head_down_top = (hT[1] - hA[1]) / L;
+    m.head_down_impact = (hI[1] - hA[1]) / L;
+    m.head_to_ball_top = (hT[0] - hA[0]) * toBall / L;
+    m.head_to_ball_impact = (hI[0] - hA[0]) * toBall / L;
+    m.shoulders_down_impact = (shY(I) - shY(A)) / L; // second look at a head that dips or rises
     // trail knee flex: trail leg is the one nearer the camera, i.e. the more visible knee
     const kAng = (f, s) => s === 'R' ? angleAt(f, LM.R_HIP, LM.R_KN, LM.R_AN) : angleAt(f, LM.L_HIP, LM.L_KN, LM.L_AN);
     const side = (A.p[LM.R_KN * 3 + 2] >= A.p[LM.L_KN * 3 + 2]) ? 'R' : 'L';
@@ -367,8 +416,12 @@ export function swingMetrics(frames, sw, fps, view, hx, hy) {
     const hip = f => mid(f, LM.L_HIP, LM.R_HIP)[0];
     m.hip_sway_top = (hip(A) - hip(T)) * toTarget / L;            // + = moved away from target in backswing
     m.hip_slide_impact = (hip(I) - hip(A)) * toTarget / L;         // + = toward target at impact
-    m.head_sway_top = (X(A, LM.NOSE) - X(T, LM.NOSE)) * toTarget / L; // + = away from target
-    m.head_ahead_impact = (X(I, LM.NOSE) - X(A, LM.NOSE)) * toTarget / L; // + = head moved toward target
+    m.head_sway_top = (hA[0] - hT[0]) * toTarget / L; // + = away from target
+    m.shoulder_sway_top = (mid(A, LM.L_SH, LM.R_SH)[0] - mid(T, LM.L_SH, LM.R_SH)[0]) * toTarget / L;
+    m.head_ahead_impact = (hI[0] - hA[0]) * toTarget / L; // + = head moved toward target
+    m.trunk_tilt_top = trunkLean(T, -toTarget); // hips-to-head line, + = away from target
+    m.trunk_tilt_impact = trunkLean(I, -toTarget);
+    m.shoulder_width_top = Math.abs(X(T, LM.L_SH) - X(T, LM.R_SH)) / (Math.abs(X(A, LM.L_SH) - X(A, LM.R_SH)) || 1); // narrows as the chest turns
     m.spine_tilt_impact = spineTilt(I, -toTarget);                 // + = upper body tilted away from target
     m.spine_tilt_address = spineTilt(A, -toTarget);
     m.spine_tilt_top = spineTilt(T, -toTarget);                    // + = tilted away from target at the top (new)
@@ -376,6 +429,10 @@ export function swingMetrics(frames, sw, fps, view, hx, hy) {
     const leadL = (X(A, LM.L_SH) - X(A, LM.R_SH)) * toTarget > 0;
     m.lead_arm_top = leadL ? angleAt(T, LM.L_SH, LM.L_EL, LM.L_WR) : angleAt(T, LM.R_SH, LM.R_EL, LM.R_WR);
     m.handed = leadL ? 'right' : 'left';
+    { // hips over the feet, as a share of the stance: 0 = over the trail ankle, 1 = over the lead ankle (feet as at address)
+      const l = X(A, leadL ? LM.L_AN : LM.R_AN), tr = X(A, leadL ? LM.R_AN : LM.L_AN), w = (l - tr) || 1;
+      m.hips_in_stance_top = (hip(T) - tr) / w; m.hips_in_stance_impact = (hip(I) - tr) / w; m.head_in_stance_finish = (headC(Fi)[0] - tr) / w;
+    }
     // hips over lead foot at finish
     const leadAnk = leadL ? [X(Fi, LM.L_AN), Y(Fi, LM.L_AN)] : [X(Fi, LM.R_AN), Y(Fi, LM.R_AN)];
     const trailAnk = leadL ? [X(Fi, LM.R_AN), Y(Fi, LM.R_AN)] : [X(Fi, LM.L_AN), Y(Fi, LM.L_AN)];
@@ -437,7 +494,7 @@ export function analyze(frames, fps, opts = {}) {
     const addr = (seg.swings || []).flatMap(sw => frames.slice(Math.max(0, sw.address - Math.round(fps * 0.3)), sw.address + 1));
     view = detectView(addr.filter(Boolean).length >= 3 ? addr : frames);
   }
-  if (!seg.swings || !seg.swings.length) return { view, swings: [], summary: {}, faults: [], strengths: [], skipped: [], rejected: seg.rejected || [] };
+  if (!seg.swings || !seg.swings.length) return { view, swings: [], summary: {}, faults: [], strengths: [], unsure: [], skipped: [], rejected: seg.rejected || [] };
   const swings = seg.swings.map((sw, i) => {
     const metrics = swingMetrics(frames, sw, fps, view, seg.hx, seg.hy);
     const s = { ...sw, n: i + 1, metrics, handPath: handPath(sw, seg.hx, seg.hy) };
@@ -445,8 +502,31 @@ export function analyze(frames, fps, opts = {}) {
     return s;
   });
   const summary = summarize(swings.filter(s => !s.lowConfidence));
-  const { faults, strengths, skipped } = diagnose(summary, view, swings);
-  return { view, swings, summary, faults, strengths, skipped, rejected: seg.rejected };
+  const { faults, strengths, unsure, skipped } = diagnose(summary, view, swings);
+  return { view, swings, summary, faults, strengths, unsure, skipped, rejected: seg.rejected };
+}
+
+// The same smoothed hand path findSwings measures with.
+function handSeries(frames, fps) { const k = Math.max(0, Math.round(0.03 * fps)); return [smooth(series(frames, f => hand(f, 0)), k), smooth(series(frames, f => hand(f, 1)), k)]; }
+
+// Measure one swing again with a better impact time (fractional frame), found from the ball or the strike's sound.
+// Returns true when it was used. by: 'ball' | 'sound'.
+export function retime(frames, sw, fps, view, at, by, hs = handSeries(frames, fps)) {
+  if (!Number.isFinite(at) || Math.abs(at - sw.t.impact) > 0.1 * fps || at <= sw.t.top + 0.1 * fps) return false;
+  sw.t = { ...sw.t, impact: +at.toFixed(3) }; sw.impact = clamp(Math.round(at), sw.top + 1, sw.finish); sw.impactBy = by;
+  sw.metrics = swingMetrics(frames, sw, fps, view, ...hs); sw.handPath = handPath(sw, ...hs);
+  return true;
+}
+
+// Measure stored swings again from their stored poses, after the rules changed. Keeps everything the user or Claude added.
+export function remeasure(frames, fps, view, swings) {
+  const hs = handSeries(frames, fps), res = analyze(frames, fps, { view }), loose = swings.some(s => s.relaxed) ? analyze(frames, fps, { view, relaxed: true }) : null;
+  for (const s of swings) {
+    const near = [...res.swings, ...(s.relaxed ? loose.swings : [])].filter(w => Math.abs(w.impact - s.impact) < 0.25 * fps).sort((a, b) => Math.abs(a.impact - s.impact) - Math.abs(b.impact - s.impact))[0];
+    const by = s.impactBy, at = s.t?.impact;
+    if (near) { const { n, ...w } = near; delete s.lowConfidence; Object.assign(s, w); if (by) retime(frames, s, fps, view, at, by, hs); }
+    else { s.metrics = swingMetrics(frames, s, fps, view, ...hs); if (s.metrics.confidence < CONF_MIN) s.lowConfidence = true; }
+  }
 }
 
 function handPath(sw, hx, hy) {
@@ -461,40 +541,92 @@ const sev = (v, start, full) => clamp((v - start) / (full - start), 0, 1);
 
 // Which measurement groups each fault's evidence relies on (see swingQuality).
 const NEEDS = {
-  tempo_quick: ['timing', 'hands'], tempo_slow: ['timing', 'hands'], tempo_inconsistent: ['timing', 'hands'],
-  posture_loss_backswing: ['hips', 'shoulders'], early_extension: ['hips', 'shoulders'],
-  setup_upright: ['hips', 'shoulders'], setup_hunched: ['hips', 'shoulders'],
+  tempo_quick: ['timing', 'hands', 'setup'], tempo_slow: ['timing', 'hands', 'setup'], tempo_inconsistent: ['timing', 'hands', 'setup'],
+  posture_loss_backswing: ['hips', 'head', 'setup'], early_extension: ['hips', 'head', 'setup'],
+  setup_upright: ['hips', 'head', 'setup'], setup_hunched: ['hips', 'head', 'setup'],
   over_the_top: ['hands', 'timing', 'alignment'], stuck_inside: ['hands', 'timing', 'alignment'],
-  head_dip: ['head'], head_rise: ['head'], head_toward_ball: ['head'],
-  trail_knee_straightens: ['knees'],
-  hip_sway: ['hips'], head_sway: ['head'], reverse_pivot: ['head'], hanging_back: ['hips'], hip_slide: ['hips'],
+  head_dip: ['head', 'setup'], head_rise: ['head', 'setup'], head_toward_ball: ['head', 'setup'],
+  trail_knee_straightens: ['knees', 'setup'],
+  hip_sway: ['hips', 'setup'], head_sway: ['head', 'setup'], reverse_pivot: ['head', 'hips'], hanging_back: ['hips', 'setup'], hip_slide: ['hips', 'setup'],
   finish_on_back_foot: ['feet'], lead_arm_collapse: ['arms'], reverse_tilt_impact: ['hips', 'shoulders'],
-  limited_turn: ['shoulders'],
+  limited_turn: ['shoulders', 'setup'],
 };
+
+// ---- the rules ----
+// Each fault has two or three separate checks: [metric(s), start, full, what it means when it fires]. A check fires past
+// `start` and is as bad as it gets at `full` (start > full = smaller is worse). A fault is called when `need` checks fire
+// (default 2). One clear check on its own is reported as "not sure". Starts were set on filmed model swings whose true
+// positions are known, seen through the same pose model, and on the owner's own videos judged by eye
+// (docs/measurement-notes.md, "Checked against known swings").
+const RULES_BY_VIEW = {
+  dtl: {
+    early_extension: { checks: [['pelvis_to_ball', 0.045, 0.3, 'hips closer to the ball'], ['spine_loss_impact', 3.5, 14, 'back more upright'], ['head_down_impact', -0.1, -0.25, 'head higher']],
+      must: 'pelvis_to_ball', say: g => `Pelvis moves ${g('pelvis_to_ball').toFixed(2)} torso-lengths toward the ball by impact and spine bend changes ${g('spine_loss_impact').toFixed(1)}° (address ${g('spine_address').toFixed(1)}° → impact ${g('spine_impact').toFixed(1)}°).` },
+    posture_loss_backswing: { checks: [['spine_loss_top', 5, 16, 'back more upright'], [S => Math.max(-S('head_down_top') / 0.06, -S('head_to_ball_top') / 0.25), 1, 2.2, 'head up or back']],
+      say: g => `Spine bend drops ${g('spine_loss_top').toFixed(1)}° from address (${g('spine_address').toFixed(1)}°) to the top (${g('spine_top').toFixed(1)}°).` },
+    over_the_top: { checks: [['path_offset', 0.1, 0.35, 'hands outside the way they went back']], need: 1, say: g => `In early downswing your hands are ${g('path_offset').toFixed(2)} torso-lengths outside (toward the ball) of where they went back.` },
+    stuck_inside: { checks: [['path_offset', -0.35, -0.6, 'hands far behind the way they went back']], need: 1, say: g => `Hands drop ${(-g('path_offset')).toFixed(2)} torso-lengths under the backswing path; club likely approaches too far from the inside.` },
+    head_dip: { checks: [['head_down_impact', 0.1, 0.22, 'head lower'], ['shoulders_down_impact', 0.07, 0.16, 'shoulders lower']], say: g => `Head drops ${g('head_down_impact').toFixed(2)} torso-lengths between address and impact.` },
+    head_rise: { checks: [['head_down_impact', -0.1, -0.22, 'head higher'], ['shoulders_down_impact', -0.05, -0.14, 'shoulders higher']], say: g => `Head rises ${(-g('head_down_impact')).toFixed(2)} torso-lengths by impact.` },
+    head_toward_ball: { checks: [['head_to_ball_impact', 0.2, 0.4, 'head closer to the ball'], ['spine_loss_impact', -7, -14, 'back bent over more']], say: g => `Head moves ${g('head_to_ball_impact').toFixed(2)} torso-lengths toward the ball by impact.` },
+    trail_knee_straightens: { checks: [['trail_knee_straighten', 12, 28, 'trail leg straighter'], ['head_down_top', 0.01, -0.06, 'head lifted going back']], say: g => `Trail knee straightens ${g('trail_knee_straighten').toFixed(1)}° by the top.` },
+    setup_upright: { checks: [['spine_address', 26, 16, 'too upright']], need: 1, say: g => `Spine bend at address is ${g('spine_address').toFixed(1)}°; most good players set up around 30–40° from vertical.` },
+    setup_hunched: { checks: [['spine_address', 48, 60, 'very bent over']], need: 1, say: g => `Spine bend at address is ${g('spine_address').toFixed(1)}°, very bent over.` },
+  },
+  fo: {
+    hip_sway: { checks: [['hip_sway_top', 0.15, 0.4, 'hips away from the target'], ['hips_in_stance_top', 0.32, 0, 'hips over the back foot']], say: g => `Hips slide ${g('hip_sway_top').toFixed(2)} torso-lengths away from the target in the backswing.` },
+    head_sway: { checks: [['head_sway_top', 0.24, 0.5, 'head away from the target'], ['shoulder_sway_top', 0.2, 0.42, 'shoulders away from the target']], say: g => `Head moves ${g('head_sway_top').toFixed(2)} torso-lengths away from the target in the backswing.` },
+    reverse_pivot: { checks: [['head_sway_top', -0.1, -0.35, 'head toward the target'], ['trunk_tilt_top', 0, -10, 'upper body leaning toward the target']],
+      say: g => (g('trunk_tilt_top') < 0 ? `At the top your upper body tilts ${(-g('trunk_tilt_top')).toFixed(1)}° toward the target (it should tilt away): weight is going the wrong way.` : `Head moves toward the target in the backswing (${(-g('head_sway_top')).toFixed(2)}): weight is going the wrong way.`) },
+    hanging_back: { checks: [['hip_slide_impact', 0.07, -0.1, 'hips not moved toward the target'], ['head_ahead_impact', -0.12, -0.4, 'head well behind the ball']], say: g => (g('hip_slide_impact') < 0 ? `At impact your hips are ${(-g('hip_slide_impact')).toFixed(2)} torso-lengths behind where they started: no shift to the lead side.` : `At impact your hips have moved only ${g('hip_slide_impact').toFixed(2)} torso-lengths toward the target: little shift to the lead side.`) },
+    hip_slide: { checks: [['hip_slide_impact', 0.4, 0.65, 'hips far toward the target'], ['hips_in_stance_impact', 0.92, 1.25, 'hips outside the lead foot']], say: g => `Hips slide ${g('hip_slide_impact').toFixed(2)} torso-lengths toward the target by impact (turn is replaced by slide).` },
+    finish_on_back_foot: { checks: [['finish_weight_lead', 0.68, 0.4, 'hips short of the lead foot'], ['head_in_stance_finish', 0.6, 0.1, 'head behind the lead foot']], say: g => `At the finish your hips are only ${Math.round(g('finish_weight_lead') * 100)}% of the way to the lead foot.` },
+    lead_arm_collapse: { checks: [['lead_arm_top', 85, 50, 'arm folded'], ['hand_height_top', 0.1, -0.2, 'hands low and close to the shoulder']], say: g => `Lead arm bends to ${Math.round(g('lead_arm_top'))}° at the top.` },
+    reverse_tilt_impact: { checks: [['spine_tilt_impact', 0, -10, 'shoulders leaning toward the target'], ['trunk_tilt_impact', 2, -10, 'head ahead of the hips']], say: g => `Upper body leans toward the target at impact (${g('spine_tilt_impact').toFixed(1)}°); good players tilt away about 10–25°.` },
+    limited_turn: { all: true, checks: [['shoulder_width_top', 0.78, 1, 'chest still facing the camera'], ['shoulder_turn_est', 35, 10, 'small turn in the 3D estimate']], say: g => `Estimated shoulder turn at the top is about ${Math.round(g('shoulder_turn_est'))}° (estimate from a single camera).` },
+  },
+};
+// A head that rises or moves is part of standing up through impact, not a separate thing to fix.
+const PART_OF = { head_rise: ['early_extension'], head_toward_ball: ['head_dip', 'early_extension'], head_sway: ['hip_sway'], finish_on_back_foot: ['hanging_back'] };
+
+// How many of a rule's checks fire for the numbers read by g(metric). ease < 1 asks for a little less.
+function fired(rule, g, ease = 0) {
+  const out = [];
+  for (const [m, start, full, label] of rule.checks) {
+    const v = typeof m === 'function' ? m(g) : g(m); if (!Number.isFinite(v)) continue;
+    const s = sev(v, start - (full - start) * ease, full);
+    out.push({ m, label, s, on: s > 0 });
+  }
+  return out;
+}
+const passes = (rule, L) => { if (rule.all && L.length < rule.checks.length) return false; const on = L.filter(c => c.on), need = Math.min(rule.need ?? 2, L.length); return L.length > 0 && on.length >= need && (!rule.must || !L.some(c => c.m === rule.must) || on.some(c => c.m === rule.must)); };
 
 // S: summary ({ key: {mean, std, n} }). swings: optional; when given, low-confidence swings are left out (the
 // summary is recomputed without them if needed) and faults whose measurements are unreliable are skipped.
+// Returns { faults, strengths, unsure, skipped }. A fault carries: checks (what agreed), seen [k, n] (swings showing it),
+// sure ('high' | 'medium'). unsure: [{ id, reason, evidence }], something was seen but not enough to call it.
 export function diagnose(S, view, swings) {
   const all = Array.isArray(swings) ? swings : [];
   const usable = all.filter(s => !isLow(s));
-  const skipped = [];
+  const skipped = [], unsure = [];
   if (all.length && !usable.length) {
-    return { faults: [], strengths: [], skipped: [{ id: '*', reason: 'All swings were measured with low confidence (landmarks hidden, frame rate too low or tracking gaps).' }] };
+    return { faults: [], strengths: [], unsure, skipped: [{ id: '*', reason: 'All swings were measured with low confidence (landmarks hidden, frame rate too low or tracking gaps).' }] };
   }
   if (usable.length && usable.length < all.length && usable.every(s => s.metrics)) S = summarize(usable);
   const nSw = all.length ? usable.length : 0;
   const Q = g => { const v = usable.map(s => s.quality && s.quality[g]).filter(Number.isFinite); return v.length ? mean(v) : 1; };
-  const reliable = id => (NEEDS[id] || []).every(g => Q(g) >= QUALITY_MIN);
   const weak = id => (NEEDS[id] || []).filter(g => Q(g) < QUALITY_MIN);
+  const reliable = id => !weak(id).length;
 
   const g = k => (S[k] ? S[k].mean : NaN), sd = k => (S[k] ? S[k].std : NaN);
   const faults = [], strengths = [];
-  const add = (id, s, evidence) => {
+  const skip = id => skipped.push({ id, reason: 'the tracking was not clear enough', groups: weak(id) });
+  const add = (id, s, evidence, more = {}) => {
     if (!(s > 0.05)) return;
-    if (!reliable(id)) { skipped.push({ id, reason: `low-quality ${weak(id).join(', ')} measurements` }); return; }
-    faults.push({ id, severity: +s.toFixed(2), evidence });
+    if (!reliable(id)) return skip(id);
+    faults.push({ id, severity: +s.toFixed(2), evidence, ...more });
   };
-  const good = (text, ...ids) => { if (ids.every(reliable)) strengths.push(text); };
+  const good = (text, ...ids) => { if (ids.every(id => reliable(id) && !unsure.some(u => u.id === id))) strengths.push(text); };
   const f1 = v => v.toFixed(1), f2 = v => v.toFixed(2);
   // A number outside what any golfer produces means the camera angle or tracking is off, not a swing fault.
   const implausible = (id, cond, what) => { if (cond) skipped.push({ id, reason: `${what}: check the camera angle and that the whole body is in frame` }); return cond; };
@@ -502,14 +634,18 @@ export function diagnose(S, view, swings) {
   const fpsList = usable.map(s => s.fps).filter(Number.isFinite);
   const lowFps = fpsList.length && Math.min(...fpsList) < 50;
 
-  // Thresholds below follow docs/coaching-review.md section 2 where accepted (see docs/measurement-notes.md).
   const tempo = g('tempo');
   if (Number.isFinite(tempo)) {
-    // at < 50 fps tempo carries about ±0.2 more uncertainty, so the band is wider
-    const [lo, hi] = lowFps ? [2.3, 3.9] : [2.4, 3.7];
+    // The takeaway and the top are each good to about ±0.03 s, which moves one swing's tempo by about ±0.4. Part of that
+    // error is the same every time (tempo read about 10% low on the known swings), so averaging never gets it below 0.3. Past the target but inside that error is "not sure".
+    const [lo, hi] = lowFps ? [2.3, 3.9] : [2.4, 3.7], err = Math.max(0.3, 0.4 / Math.sqrt(Math.max(1, S.tempo.n || 1)), (g('tempo_err') > 0.8 ? g('tempo_err') : 0)) + (lowFps ? 0.1 : 0);
     const fpsNote = lowFps ? ` (filmed below 50 fps, so tempo is only good to about ±0.2: film at 60 fps for a firmer number)` : '';
-    if (tempo < lo) add('tempo_quick', sev(lo - tempo, 0, 0.8), `Tempo averages ${f1(tempo)}:1 (tour players are usually about 3:1)${fpsNote}.`);
-    else if (tempo > hi) add('tempo_slow', sev(tempo - hi, 0, 1), `Tempo averages ${f1(tempo)}:1, a long, slow backswing compared with the downswing${fpsNote}.`);
+    const quick = `Tempo averages ${f1(tempo)}:1 (tour players are usually about 3:1)${fpsNote}.`, slow = `Tempo averages ${f1(tempo)}:1, a long, slow backswing compared with the downswing${fpsNote}.`;
+    const near = (id, evidence) => { if (reliable(id)) unsure.push({ id, evidence, reason: 'just past the target, inside the measuring error' }); };
+    if (tempo < lo - err) add('tempo_quick', sev(lo - tempo, 0, 0.8), quick);
+    else if (tempo < lo) near('tempo_quick', quick);
+    else if (tempo > hi + err) add('tempo_slow', sev(tempo - hi, 0, 1), slow);
+    else if (tempo > hi) near('tempo_slow', slow);
     else good(`Tempo averages ${f1(tempo)}:1, close to the 3:1 tour pattern.`, 'tempo_quick');
     const bsd = sd('backswing_s'), dsd = sd('downswing_s');
     if (nSw >= 5 && bsd > 0.12) add('tempo_inconsistent', sev(bsd, 0.12, 0.3),
@@ -517,59 +653,50 @@ export function diagnose(S, view, swings) {
     else if (nSw >= 5) good(`Repeatable timing: backswing varies only ±${f2(bsd)} s.`, 'tempo_inconsistent');
   }
 
+  const sa = g('spine_address'), po = g('path_offset'), st = g('shoulder_turn_est');
+  const off = new Set();
   if (view === 'dtl') {
-    const lossT = g('spine_loss_top'), lossI = g('spine_loss_impact'), ee = g('pelvis_to_ball');
-    const sa = g('spine_address');
-    if (!implausible('setup_upright', sa < 10 || sa > 60, `spine bend at address measured ${f1(sa)}°`)) {
-      if (lossT > 3) add('posture_loss_backswing', sev(lossT, 3, 9), `Spine bend drops ${f1(lossT)}° from address (${f1(sa)}°) to the top (${f1(g('spine_top'))}°).`);
-      if (ee > 0.08 || lossI > 6) add('early_extension', Math.max(sev(ee, 0.08, 0.22), sev(lossI, 6, 14)),
-        `Pelvis moves ${f2(ee)} torso-lengths toward the ball by impact and spine bend changes ${f1(lossI)}° (address ${f1(sa)}° → impact ${f1(g('spine_impact'))}°).`);
-      if (!(lossT > 3) && !(ee > 0.08) && !(lossI > 6)) good(`Posture holds: spine bend stays within ${f1(Math.max(Math.abs(lossT || 0), Math.abs(lossI || 0)))}° of address.`, 'early_extension');
-      if (sa < 25) add('setup_upright', sev(25 - sa, 0, 10), `Spine bend at address is ${f1(sa)}°; most good players set up around 30–40° from vertical.`);
-      if (sa > 48) add('setup_hunched', sev(sa - 48, 0, 10), `Spine bend at address is ${f1(sa)}°, very bent over.`);
-    }
-    const po = g('path_offset');
-    if (!implausible('over_the_top', Math.abs(po) > 1, `hand path offset measured ${f2(po)} torso lengths`)) {
-      if (po > 0.05) add('over_the_top', sev(po, 0.05, 0.25), `In early downswing your hands are ${f2(po)} torso-lengths outside (toward the ball) of where they went back.`);
-      else if (po < -0.35) {
-        // "stuck" needs the body stall too: without early extension, halve it
-        const ee2 = faults.some(f => f.id === 'early_extension');
-        add('stuck_inside', sev(-po, 0.35, 0.6) * (ee2 ? 1 : 0.5), `Hands drop ${f2(-po)} torso-lengths under the backswing path; club likely approaches too far from the inside.`);
-      } else if (Number.isFinite(po)) good(`Hands shallow or match the backswing path on the way down (offset ${f2(po)}), no over-the-top move.`, 'over_the_top');
-    }
-    const hd = g('head_down_impact'), hb = g('head_to_ball_impact');
-    if (hd > 0.10) add('head_dip', sev(hd, 0.10, 0.22), `Head drops ${f2(hd)} torso-lengths between address and impact.`);
-    else if (hd < -0.08) add('head_rise', sev(-hd, 0.08, 0.2), `Head rises ${f2(-hd)} torso-lengths by impact.`);
-    if (hb > 0.1) add('head_toward_ball', sev(hb, 0.1, 0.25), `Head moves ${f2(hb)} torso-lengths toward the ball by impact.`);
-    if (hd <= 0.10 && hd >= -0.08 && !(hb > 0.1)) good('Head stays steady from address to impact.', 'head_dip');
-    const tk = g('trail_knee_straighten');
-    // only matters when posture goes with it; otherwise half severity
-    if (tk > 15) add('trail_knee_straightens', sev(tk, 15, 30) * (lossT > 2 ? 1 : 0.5), `Trail knee straightens ${f1(tk)}° by the top.`);
+    if (implausible('setup_upright', sa < 10 || sa > 66, `spine bend at address measured ${f1(sa)}°`)) for (const id of ['setup_upright', 'setup_hunched', 'posture_loss_backswing', 'early_extension']) off.add(id);
+    if (implausible('over_the_top', Math.abs(po) > 1, `hand path offset measured ${f2(po)} torso lengths`)) { off.add('over_the_top'); off.add('stuck_inside'); }
+  } else if (Number.isFinite(st) && implausible('limited_turn', st > 140, `shoulder turn estimate ${Math.round(st)}°`)) off.add('limited_turn');
+
+  const rules = RULES_BY_VIEW[view === 'dtl' ? 'dtl' : 'fo'];
+  for (const id in rules) {
+    if (off.has(id)) continue;
+    const rule = rules[id], L = fired(rule, g), on = L.filter(c => c.on);
+    if (!on.length) continue;
+    const evidence = () => rule.say(k => (Number.isFinite(g(k)) ? g(k) : 0));
+    if (!reliable(id)) { skip(id); continue; }
+    // how many of the swings show it on their own
+    const each = usable.filter(s => s.metrics && s.metrics.tempo !== undefined).map(s => passes(rule, fired(rule, k => s.metrics[k], 0.15)));
+    const k = each.filter(Boolean).length, n = each.length;
+    if (passes(rule, L) && !(n >= 3 && k < n / 2)) {
+      let s = mean(on.map(c => c.s)); if (id === 'stuck_inside' && !faults.some(f => f.id === 'early_extension')) s *= 0.5; // "stuck" needs the body stall too
+      add(id, Math.max(0.1, s), evidence(), { checks: on.map(c => c.label), sure: on.length === L.length && (n < 3 || k / n >= 0.7) && s > 0.2 ? 'high' : 'medium', ...(n > 1 ? { seen: [k, n] } : {}) });
+    } else if (passes(rule, L)) unsure.push({ id, evidence: evidence(), reason: `only in ${k} of ${n} swings` });
+    else if (Math.max(...on.map(c => c.s)) > 0.12) unsure.push({ id, evidence: evidence(), reason: 'one sign of it, but the second check disagrees', saw: on.map(c => c.label), not: L.filter(c => !c.on).map(c => c.label) });
+  }
+  // one thing, not three: a head that moves because the body does is part of that fault
+  const has = id => faults.some(f => f.id === id);
+  for (const id in PART_OF) if (PART_OF[id].some(has)) for (const list of [faults, unsure]) { const i = list.findIndex(f => f.id === id); if (i >= 0) list.splice(i, 1); }
+  if (has('posture_loss_backswing')) { const i = unsure.findIndex(u => u.id === 'trail_knee_straightens'); if (i >= 0) unsure.splice(i, 1); }
+  if (has('lead_arm_collapse') && has('tempo_quick')) { // a folded arm swings the hands round behind the head, so the top is hard to time
+    const [f] = faults.splice(faults.findIndex(x => x.id === 'tempo_quick'), 1); unsure.push({ id: f.id, evidence: f.evidence, reason: 'the folded arm makes the top hard to time' });
+  }
+  const ok = id => !has(id) && !unsure.some(u => u.id === id);
+
+  if (view === 'dtl') {
+    const lossT = g('spine_loss_top'), lossI = g('spine_loss_impact');
+    if (Number.isFinite(lossT) && !off.has('early_extension') && ok('early_extension') && ok('posture_loss_backswing') && ok('head_rise')) good(`Posture holds: spine bend stays within ${f1(Math.max(Math.abs(lossT || 0), Math.abs(lossI || 0)))}° of address.`, 'early_extension');
+    if (Number.isFinite(po) && !off.has('over_the_top') && ok('over_the_top') && ok('stuck_inside')) good(`Hands shallow or match the backswing path on the way down (offset ${f2(po)}), no over-the-top move.`, 'over_the_top');
+    if (['head_dip', 'head_rise', 'head_toward_ball', 'early_extension'].every(ok) && Number.isFinite(g('head_down_impact'))) good('Head stays steady from address to impact.', 'head_dip');
   } else {
-    const hs = g('hip_sway_top'), hsh = g('head_sway_top'), slide = g('hip_slide_impact'), tilt = g('spine_tilt_impact');
-    const arm = g('lead_arm_top'), fin = g('finish_weight_lead'), tiltTop = g('spine_tilt_top');
-    if (hs > 0.15) add('hip_sway', sev(hs, 0.15, 0.32), `Hips slide ${f2(hs)} torso-lengths away from the target in the backswing.`);
-    if (hsh > 0.20) add('head_sway', sev(hsh, 0.20, 0.4), `Head moves ${f2(hsh)} torso-lengths away from the target in the backswing.`);
-    if (hsh < -0.10 || tiltTop < -2) {
-      const s1 = sev(-hsh, 0.10, 0.22), s2 = sev(-tiltTop, 2, 10);
-      add('reverse_pivot', Math.max(s1, s2), s2 >= s1
-        ? `At the top your upper body tilts ${f1(-tiltTop)}° toward the target (it should tilt away): weight is going the wrong way.`
-        : `Head moves toward the target in the backswing (${f2(-hsh)}): weight is going the wrong way.`);
-    }
-    if (slide < 0.0) add('hanging_back', sev(-slide, 0, 0.15), `At impact your hips are ${f2(-slide)} torso-lengths behind where they started: no shift to the lead side.`);
-    else if (slide > 0.35) add('hip_slide', sev(slide, 0.35, 0.6), `Hips slide ${f2(slide)} torso-lengths toward the target by impact (turn is replaced by slide).`);
-    else if (Number.isFinite(slide)) good(`Good pressure shift: hips move ${f2(slide)} torso-lengths toward the target by impact.`, 'hanging_back');
-    if (fin < 0.65) add('finish_on_back_foot', sev(0.65 - fin, 0, 0.4), `At the finish your hips are only ${Math.round(fin * 100)}% of the way to the lead foot.`);
-    if (arm < 145) add('lead_arm_collapse', sev(145 - arm, 0, 30), `Lead arm bends to ${Math.round(arm)}° at the top.`);
-    if (tilt < 0) add('reverse_tilt_impact', sev(-tilt, 0, 10), `Upper body leans toward the target at impact (${f1(tilt)}°); good players tilt away about 10–25°.`);
-    else if (tilt >= 8) good(`Upper body tilts ${f1(tilt)}° away from the target at impact, as good ball strikers do.`, 'reverse_tilt_impact');
-    // shoulder turn: only from face-on (world-landmark depth runs along the target line from down the line)
-    const st = g('shoulder_turn_est');
-    if (Number.isFinite(st) && !implausible('limited_turn', st > 140, `shoulder turn estimate ${Math.round(st)}°`)) {
-      if (st < 65) add('limited_turn', sev(65 - st, 0, 25) * 0.6, `Estimated shoulder turn at the top is about ${Math.round(st)}° (estimate from a single camera).`);
-      else if (st > 80) good(`Full shoulder turn, about ${Math.round(st)}° (estimate).`, 'limited_turn');
-    }
+    const slide = g('hip_slide_impact'), tilt = g('spine_tilt_impact');
+    if (Number.isFinite(slide) && ok('hanging_back') && ok('hip_slide')) good(`Good pressure shift: hips move ${f2(slide)} torso-lengths toward the target by impact.`, 'hanging_back');
+    if (tilt >= 8 && ok('reverse_tilt_impact')) good(`Upper body tilts ${f1(tilt)}° away from the target at impact, as good ball strikers do.`, 'reverse_tilt_impact');
+    if (ok('hip_sway') && ok('head_sway') && ok('reverse_pivot') && g('hip_sway_top') > -0.1 && Number.isFinite(g('head_sway_top'))) good('You turn over your feet going back: hips and head stay centred.', 'hip_sway', 'head_sway');
+    if (ok('finish_on_back_foot') && g('finish_weight_lead') > 0.8) good('You finish with your weight on the lead foot.', 'finish_on_back_foot');
   }
   faults.sort((a, b) => b.severity - a.severity);
-  return { faults, strengths, skipped };
+  return { faults, strengths, unsure, skipped };
 }

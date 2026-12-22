@@ -142,6 +142,42 @@ export async function ballCheck(v, frames, sw, fps, seek) {
   return { found: true, gone: !still, x: box.x + ball.x / scale, y: box.y + ball.y / scale, r: ball.r / scale };
 }
 
+// The frame of contact, from the ball itself: the last frame where the ball is still in its place. The lowest point of
+// the hands is only close to impact (the hands start rising a frame or two before or after contact).
+// ball: ballCheck result with gone = true. Returns a fractional frame index or null.
+export async function ballLeaves(v, sw, fps, ball, seek) {
+  const R = Math.max(6, ball.r * 4), box = { x: ball.x - R, y: ball.y - R, w: 2 * R, h: 2 * R };
+  const scale = Math.min(1, 4 / ball.r) || 1, n = Math.max(3, Math.ceil(0.1 * fps)), seen = [];
+  for (let k = -n; k <= n; k++) {
+    const i = sw.impact + k, t = (i + 0.5) / fps; if (t < 0 || t > v.duration) continue;
+    const a = await groundPatch(v, t, box, scale, seek);
+    seen.push([i, patchChange(a, seen.ref ||= a)]);
+  }
+  return leaveFrame(seen);
+}
+// How different the ball's own spot looks from the first patch (mean luminance difference inside the ball), 0..255.
+function patchChange(a, b) {
+  const cx = a.w / 2, cy = a.h / 2, r = Math.min(a.w, a.h) / 8 * 0.9; let s = 0, n = 0;
+  for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) { s += b.lum[y * b.w + x] - a.lum[y * a.w + x]; n++; }
+  return n ? s / n : 0;
+}
+// seen: [[frame, darkening of the ball's spot]]. The spot must end clearly darker; contact is halfway into the first
+// frame of the change that lasts. null when there is no clear single change.
+export function leaveFrame(seen) {
+  if (seen.length < 6) return null;
+  const tail = seen.slice(-3).map(q => q[1]).sort((x, y) => x - y)[1];
+  if (tail < 25) return null;
+  let k = seen.length - 1;
+  while (k > 0 && seen[k - 1][1] > tail * 0.5) k--;
+  if (k < 2) return null; // already different at the start: not the ball
+  return seen[k][0] - 0.5;
+}
+// The strike's click within 0.12 s of the measured impact, as a frame index (sound reaches the phone about 0.01 s late).
+export function clickFrame(sw, fps, hits) {
+  const t = (sw.t.impact + 0.5) / fps, h = (hits || []).filter(q => Math.abs(q.t - t) <= 0.12 && q.ratio >= 8).sort((p, q) => q.level - p.level)[0];
+  return h ? (h.t - 0.01) * fps - 0.5 : null;
+}
+
 // ---------- Decision ----------
 // swings: [{ t: { impact } (frames) }], fps; hits: transients() output or null; balls: ballCheck results (per swing) or [].
 // Returns per swing { hit: true|false|null, by: 'sound'|'ball'|'sound+ball'|null }.

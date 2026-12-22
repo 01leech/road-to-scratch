@@ -80,7 +80,9 @@ export const briefPlan = b => b.plan.map((d, i) => ({ day: i + 1, title: d.title
 // was off, only those Claude saw for itself stay.
 export const liveFaults = s => {
   const c = s.coach?.c, said = Object.fromEntries((c?.fault_checks || []).map(x => [x.id, x.verdict]));
-  return (s.faults || []).filter(f => c?.tracking?.ok === false ? said[f.id] === 'agree' : said[f.id] !== 'disagree');
+  // something the app was not sure of counts once Claude has seen it in the frames too
+  const seen = (s.unsure || []).filter(u => said[u.id] === 'agree').map(u => ({ id: u.id, severity: 0.4, evidence: u.evidence }));
+  return [...(s.faults || []).filter(f => c?.tracking?.ok === false ? said[f.id] === 'agree' : said[f.id] !== 'disagree'), ...seen];
 };
 
 // Put one checked shot into Practice. refs (written by the app with the item): { shotId } saved in Practice, { pendingId } on
