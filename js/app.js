@@ -12,11 +12,12 @@ import * as shot from './shot.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
 import { practiceReport, TARGETS } from './practice.js';
 import { gameVerdict } from './verdict.js';
+import { scoreSwing, band, bandWord } from './score.js';
 import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-e';
+export const VERSION = '2026.12.22-f';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -200,11 +201,11 @@ function batchSummary() {
   const sim = runLog.some(x => x.rx || x.photo), nVid = runLog.length, f = topId && FAULTS[topId];
   const fixCard = f ? `<div class="bsfix"><p class="eyebrow">Fix #1 today · seen in ${seen[topId].size} of ${nVid} video${nVid === 1 ? '' : 's'}</p><h3>${esc(PLAIN[topId] || f.name)}</h3>
     <div class="dline"><b>Feel</b><p>${esc(f.feels[0])}</p></div><div class="dline"><b>Drill</b><p>${esc(f.drills[0].name)}: ${esc(f.drills[0].reps)}</p></div>
-    <div class="dline"><b>You've fixed it when</b><p>${esc(plainTL(f.verify))}</p></div></div>` : S.length ? '<p>No major fault showed up across these swings.</p>' : '';
+    <details><summary>You've fixed it when</summary><p>${esc(plainTL(f.verify))}</p></details></div>` : S.length ? '<p>No major fault showed up across these swings.</p>' : '';
   const clubRows = Object.entries(byClub).map(([c, l]) => `<tr><td><b>${esc(c)}</b></td><td class="num">${l.length}</td><td class="num">${Number.isFinite(avg(l, 'carry')) ? dist(avg(l, 'carry')) + ' ' + U() : '–'}</td><td class="num">${Number.isFinite(avg(l, 'clubSpeed')) ? avg(l, 'clubSpeed').toFixed(1) : '–'}</td></tr>`).join('');
   const icon = { ok: '✓', warn: '!', bad: '✕' };
   const vids = rows.map(({ x, st, rep }) => `<div class="vres"><span class="st ${st}" aria-label="${st === 'ok' ? 'done' : st === 'warn' ? 'check' : 'failed'}">${icon[st]}</span><div class="tx"><b>${esc(x.video)}</b><span class="muted small">${esc(x.photo ? (x.shot ? `Photo · ${x.club || ''}${x.clubFrom === 'picked' ? ' (check the club)' : ''} · ${x.shot}` : x.error ? `photo couldn't be opened` : x.kind === 'screen' ? 'RangeX numbers couldn\'t be read' : 'not a RangeX screen: skipped') : x.rx ? `${x.club || ''}${x.clubFrom && x.clubFrom !== 'screen' ? ' (check the club)' : ''} · ${x.shot || 'no shot numbers'}` : x.kind === 'screen' || x.rx === 'shot panel not readable' ? 'RangeX numbers couldn\'t be read' : x.error ? 'stopped' : `${x.swings || 0} swing${x.swings === 1 ? '' : 's'}`)}</span></div>
-    <div class="go">${rep.map(q => `<a class="btn small" href="#session-${esc(q.id)}">${rep.length > 1 ? (q.view === 'fo' ? 'Face on' : 'Behind') : 'Report'}</a>`).join('')}</div></div>`).join('');
+    <div class="go">${rep.length && sessionScore(rep[0]) !== null ? badge(sessionScore(rep[0])) : ''}${rep.map(q => `<a class="btn small" href="#session-${esc(q.id)}">${rep.length > 1 ? (q.view === 'fo' ? 'Face on' : 'Behind') : 'Report'}</a>`).join('')}</div></div>`).join('');
   const done = rows.filter(r => r.st !== 'bad').length, nSaved = runLog.filter(x => /^saved to Practice/.test(x.shot || '')).length;
   return { title: sim ? 'Today at the bay' : `Done: ${nVid} videos`, text: `${done} of ${nVid} ${runLog.every(x => x.photo) ? 'picture' + (nVid === 1 ? '' : 's') + ' read' : runLog.some(x => x.photo) ? 'videos and pictures done' : 'video' + (nVid === 1 ? '' : 's') + ' analysed'}${nSaved ? `, ${nSaved} new shot${nSaved === 1 ? '' : 's'} saved to Practice` : ''}.`,
     html: `${fixCard}${clubRows ? `<table class="bstab"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Club mph</th></tr></thead><tbody>${clubRows}</tbody></table>` : ''}<div class="vlist2">${vids}</div>` };
@@ -366,7 +367,7 @@ function gameContext() {
   const recent = {}; for (const r of rangeSessions.slice().sort((a, b) => b.date - a.date)) for (const x of r.shots) if ((recent[x.club] ||= []).length < 25) recent[x.club].push({ day: imp.dayKey(r.date), ...Object.fromEntries(['carry', 'total', 'side', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'launchDir', 'spin', 'attack', 'path', 'face', 'faceToPath'].map(k => [k, r2(x[k])]).filter(([, v]) => v !== undefined)) });
   return { kind: 'context', at: new Date().toISOString(), lang: i18n.lang, handed: settings.handed, show_distances_in: U(), note: 'Distances here are yards, speeds mph, angles degrees; right is positive, left negative. Body numbers are 2D estimates in torso lengths (TL, about 50 cm).',
     on_course_stats: stats, club_distances: clubs.filter(c => c.carry || c.total), app_priorities: prios.slice(0, 4).map(p => ({ fault: p.id, name: PLAIN[p.id] || FAULTS[p.id]?.name, why: p.why })),
-    swings: sessions.slice(0, 30).map(s => ({ date: isoOf(s.date), club: s.club, view: s.view, simulator: !!s.sim, swings: s.usableCount ?? s.swingCount, measures: Object.fromEntries(Object.keys(METRIC_INFO).filter(k => s.summary?.[k]).map(k => [k, r2(s.summary[k].mean)])), faults: inbox.liveFaults(s).map(f => ({ id: f.id, severity: r2(f.severity) })), coach: s.coach?.c && { headline: s.coach.c.headline, fix: s.coach.c.top_fix?.title, drill: s.coach.c.top_fix?.drill } })),
+    swings: sessions.slice(0, 30).map(s => ({ date: isoOf(s.date), club: s.club, view: s.view, simulator: !!s.sim, score: sessionScore(s), swings: s.usableCount ?? s.swingCount, measures: Object.fromEntries(Object.keys(METRIC_INFO).filter(k => s.summary?.[k]).map(k => [k, r2(s.summary[k].mean)])), faults: inbox.liveFaults(s).map(f => ({ id: f.id, severity: r2(f.severity) })), coach: s.coach?.c && { headline: s.coach.c.headline, fix: s.coach.c.top_fix?.title, drill: s.coach.c.top_fix?.drill } })),
     practice: { shots: rep.total, sessions: rep.sessions, by_club: rep.clubs.map(c => ({ club: c.club, n: c.n })), recent_shots: recent }, sessions_done: bayLog.slice(-20), questions: coachQA.slice(-10).map(q => ({ asked: q.q, answered: q.a })), last_brief: brief && { at: brief.at, headline: brief.headline, focus: brief.focus?.title } };
 }
 let sending = null;
@@ -452,12 +453,12 @@ function wireAsk(s) {
   });
 }
 function coachCard(s) {
-  const c = s.coach?.c, wait = itemsFor(s), mine = coachQA.filter(q => q.sid === s.id || q.sid === twinOf(s)?.id);
+  const c = s.coach?.c, wait = itemsFor(s);
   if (!c && !claudeOn()) return '';
-  if (!c) return `<section class="card coach" id="coachCard"><p class="eyebrow">Claude coach</p>${wait.length ? `<p>${esc(waitText(wait[0]))}</p>` : `<p>Claude looks at this swing frame by frame with its numbers, and writes what to change.</p><button class="btn" id="coachGo">Send to Claude coach</button>`}</section>`;
+  if (!c) return `<section class="card coach" id="coachCard"><p class="eyebrow">Claude coach</p>${wait.length ? `<p>${esc(waitText(wait[0]))}</p>` : `<button class="btn" id="coachGo">Send to Claude coach</button>`}</section>`;
   const t = c.top_fix || {}, f = FAULTS[t.fault], anims = f && anim.hasFaultAnim(t.fault) ? `<div class="anim" data-anim="fault:${esc(t.fault)}"></div>` : '';
   const no = (c.fault_checks || []).filter(x => x.verdict === 'disagree' && FAULTS[x.id]);
-  return `<section class="card dothis" id="coachCard"><p class="eyebrow">Claude coach · do this now</p><h2>${esc(t.title)}</h2><p class="sub">${esc(c.headline)}</p>
+  return `<section class="card dothis" id="coachCard"><p class="eyebrow">Claude coach</p><h2>${esc(t.title)}</h2><p class="sub">${esc(c.headline)}</p>
     <p>${esc(c.what_happened)}</p>${anims}
     <div class="do"><b>Why this first</b><p>${esc(t.why)}</p></div><div class="do"><b>Feel</b><p>${esc(t.feel)}</p></div>
     <div class="do"><b>Drill</b><p>${esc(t.drill)}</p><p><b>${esc(t.reps)}</b></p></div><div class="do"><b>You've fixed it when</b><p>${esc(t.check)}</p></div>
@@ -465,8 +466,13 @@ function coachCard(s) {
     ${c.also?.length || no.length || c.caveats || c.tracking?.ok === false ? `<details class="more"><summary>More from your coach</summary>${c.also?.length ? `<ul>${c.also.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
       ${no.length ? `<p class="small"><b>Flagged by the app, not seen by Claude:</b></p><ul class="small">${no.map(x => `<li><span>${esc(PLAIN[x.id] || FAULTS[x.id].name)}</span>: <span>${esc(x.why)}</span></li>`).join('')}</ul>` : ''}
       ${c.tracking?.ok === false ? `<p class="small"><b>The body tracking slipped on this swing:</b> <span>${esc(c.tracking.note)}</span></p>` : ''}${c.caveats ? `<p class="small">${esc(c.caveats)}</p>` : ''}</details>` : ''}
-    <p class="small why"><span>Claude looked at the frames from ${twinOf(s) ? 'both angles' : 'this angle'}</span> · <span>${esc(fmtDate(s.coach.at))}</span></p></section>
-  <section class="card"><h3>Ask about this swing</h3>${qaHTML(mine)}${claudeOn() ? askBox('Your question', 'Why do I lose it right?') : ''}</section>`;
+    <p class="small why"><span>Claude looked at the frames from ${twinOf(s) ? 'both angles' : 'this angle'}</span> · <span>${esc(fmtDate(s.coach.at))}</span></p></section>`;
+}
+// Questions about this swing, folded.
+function askSwing(s) {
+  const mine = coachQA.filter(q => q.sid === s.id || q.sid === twinOf(s)?.id);
+  if (!s.coach?.c || (!mine.length && !claudeOn())) return '';
+  return `<details class="card fold"><summary><div><h3>Ask about this swing</h3></div></summary>${qaHTML(mine)}${claudeOn() ? askBox('Your question', 'Why do I lose it right?') : ''}</details>`;
 }
 function wireCoach(s) {
   $('#coachGo')?.addEventListener('click', async e => { e.currentTarget.disabled = true; await queueSwings([s.id]); $('#coachCard').outerHTML = coachCard(s); sendOutbox(); });
@@ -477,11 +483,12 @@ function briefCard() {
   if (!claudeOn() && !brief) return '';
   const asked = outbox.find(o => o.kind === 'brief' && !o.done), again = claudeOn() ? (asked ? `<p class="muted small">${esc(waitText(asked))}</p>` : `<button class="btn small" id="briefGo">${brief ? 'Ask for a new plan' : 'Ask Claude for my plan'}</button>`) : '';
   if (!brief) return `<section class="card coach"><p class="eyebrow">Your coach</p><h2>One plan from everything</h2><p>Claude reads your swings, practice shots and on-course stats together, and writes what to work on and three practice sessions.</p>${again}</section>`;
-  return `<section class="card dothis"><p class="eyebrow"><span>Your coach</span> · <span>${esc(fmtDate(Date.parse(brief.at)))}</span></p><h2>${esc(brief.headline)}</h2><p>${esc(brief.read)}</p>
-    <div class="do"><b>Focus: ${esc(brief.focus.title)}</b><p>${esc(brief.focus.why)}</p></div>
+  return `<section class="card dothis"><p class="eyebrow"><span>Your coach</span> · <span>${esc(fmtDate(Date.parse(brief.at)))}</span></p><h2>${esc(brief.headline)}</h2>
+    <div class="do"><b>Focus</b><p>${esc(brief.focus.title)}</p></div>
+    <details class="more"><summary>Detailed analysis</summary><p>${esc(brief.read)}</p><p>${esc(brief.focus.why)}</p>
     ${brief.improving?.length ? `<div class="do"><b>Getting better</b><ul>${brief.improving.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
     ${brief.watch?.length ? `<div class="do"><b>Keep an eye on</b><ul>${brief.watch.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-    ${brief.next_upload ? `<div class="do"><b>Film next</b><p>${esc(brief.next_upload)}</p></div>` : ''}${again}</section>`;
+    ${brief.next_upload ? `<div class="do"><b>Film next</b><p>${esc(brief.next_upload)}</p></div>` : ''}</details>${again}</section>`;
 }
 const askCoachCard = () => claudeOn() ? `<section class="card"><h3>Ask your coach</h3>${qaHTML(coachQA.filter(q => !q.sid).slice(-5))}${askBox('Anything about your game', 'What should I warm up with before a round?')}</section>` : '';
 const claudePlan = () => brief && Date.now() - Date.parse(brief.at) < 30 * 86400000 ? inbox.briefPlan(brief) : null;
@@ -810,10 +817,9 @@ const dist = yd => Number.isFinite(yd) ? Math.round(metres() ? yd * 0.9144 : yd)
 const unitsText = t => metres() ? String(t || '').replace(/(±?)(\d+(?:\.\d+)?)([ -])(yd|yards?)\b/g, (m, pm, n, sep) => `${pm}${Math.round(+n * 0.9144)}${sep}m`) : String(t || '');
 
 // The top of a report: the fault in plain words, one gauge, one feel, one drill and how you'll know it worked.
-const ONE_SIDED = new Set(['spine_loss_top', 'spine_loss_impact', 'pelvis_to_ball', 'trail_knee_straighten', 'hip_sway_top', 'head_sway_top', 'head_to_ball_impact']);
-function doThisCard(top, S, simNotes, s) {
-  const f = FAULTS[top.id]; if (!f) return '';
-  const k = KEY_METRIC[top.id], info = METRIC_INFO[k], v = S?.[k]?.mean;
+const ONE_SIDED = new Set(['path_offset', 'spine_loss_top', 'spine_loss_impact', 'pelvis_to_ball', 'trail_knee_straighten', 'hip_sway_top', 'head_sway_top', 'head_to_ball_impact']);
+function gaugeHTML(id, S) {
+  const k = KEY_METRIC[id], info = METRIC_INFO[k], v = S?.[k]?.mean;
   let gauge = '';
   if (info?.good && Number.isFinite(v)) {
     const [a, b] = info.good, tgt = a <= 0 && b > 0 && ONE_SIDED.has(k) ? `under ${plainValue(k, b)}` : `${plainValue(k, a)} to ${plainValue(k, b)}`, lo = Math.min(a, v), hi = Math.max(b, v), pad = (hi - lo) * 0.12 || 1, L = lo - pad, R = hi + pad, X = x => ((x - L) / (R - L) * 100).toFixed(1);
@@ -822,6 +828,11 @@ function doThisCard(top, S, simNotes, s) {
       <div class="glab"><span><b>You:</b> ${esc(plainValue(k, v))}</span><span><b>Target:</b> ${esc(tgt)}</span></div>
       <p class="small gname">${esc(info.label)}${info.unit === ' TL' ? ' (estimate)' : ''}</p>`;
   }
+  return gauge;
+}
+function doThisCard(top, S, simNotes, s) {
+  const f = FAULTS[top.id]; if (!f) return '';
+  const gauge = gaugeHTML(top.id, S);
   const d = f.drills[0], sn = simNotes.find(n => n.fault === top.id && n.check);
   return `<section class="card dothis"><p class="eyebrow">Fix #1 · ${top.severity > 0.5 ? 'big effect' : 'worth fixing'}</p>
     <h2>${esc(PLAIN[top.id] || f.name)}</h2><p class="sub">${esc(f.name)}</p>
@@ -885,6 +896,43 @@ function sureLine(f) {
 }
 
 // ---------------- One swing in context ----------------
+// The score of one swing (js/score.js), from both camera angles when the simulator filmed the same swing twice. null: a
+// practice swing, unclear tracking, or tracking Claude found was off the body.
+function swingScore(s, w) {
+  if (!w || shot.isPractice(w) || w.lowConfidence) return null;
+  const t = twinOf(s), tw = t?.swings.find(q => q.rx === w.rx && !q.lowConfidence);
+  const list = [[s, w], [t, tw]].filter(([x, q]) => q && x.coach?.c?.tracking?.ok !== false);
+  if (!list.length) return null;
+  const out = list.flatMap(([x]) => (x.coach?.c?.fault_checks || []).filter(q => q.verdict === 'disagree').map(q => q.id));
+  return scoreSwing(list.map(([x, q]) => ({ metrics: q.metrics, view: x.view })), out);
+}
+// A session's score: the average of its counted swings, or null.
+const sessionScore = s => { const v = s.swings.map(w => swingScore(s, w)?.total).filter(Number.isFinite); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length) : null; };
+const badge = n => `<span class="sc sc-${n === null ? 'none' : band(n)}">${n === null ? '–' : n}</span>`;
+const ring = n => `<svg class="ring" viewBox="0 0 120 120" role="img" aria-label="${n === null ? 'No score' : `Score ${n} out of 100`}"><circle cx="60" cy="60" r="52" class="rt"/>${n === null ? '' : `<circle cx="60" cy="60" r="52" class="rv sc-${band(n)}" pathLength="100" stroke-dasharray="${n} 100"/>`}<text x="60" y="${n === null ? 74 : 70}" class="rn">${n === null ? '–' : n}</text>${n === null ? '' : '<text x="60" y="90" class="rs">/100</text>'}</svg>`;
+// The top of a report: the score, the four positions with their own scores, and one chip per swing.
+function scoreCard(s, i) {
+  const all = s.swings.map(w => swingScore(s, w)), w = s.swings[i], q = all[i], avg = sessionScore(s), area = id => q?.areas.find(x => x.id === id);
+  const pos = [['address', 'Setup', 'setup'], ['top', 'Backswing', 'back'], ['impact', 'Downswing', 'down'], ['finish', 'Finish', 'finish']];
+  const why = shot.isPractice(w) ? 'Practice swing: not scored' : s.coach?.c?.tracking?.ok === false ? 'The body tracking slipped, so no score' : 'Tracking not clear enough to score';
+  return `<div class="sctop">${ring(q ? q.total : null)}<div><h2>${esc(q ? bandWord(q.total) : 'No score')}</h2>
+      <p class="small">${q ? q.weakest ? `<span>Improve first:</span> <b>${esc(q.areas.find(x => x.id === q.weakest).label)}</b>` : '<span>Every part looks textbook</span>' : `<span>${esc(why)}</span>`}</p>
+      ${all.filter(Boolean).length > 1 ? `<p class="small muted"><span>Average ${avg}</span> · <span>Best ${Math.max(...all.filter(Boolean).map(x => x.total))}</span></p>` : ''}</div></div>
+    ${s.swings.length > 1 ? `<div class="scchips" role="group" aria-label="Choose swing">${s.swings.map((x, k) => `<button type="button" data-sw="${k}" class="${k === i ? 'on' : ''}" aria-pressed="${k === i}"><i>${k + 1}</i>${shot.isPractice(x) ? '<span class="sc sc-none">P</span>' : badge(all[k] ? all[k].total : null)}</button>`).join('')}</div>` : ''}
+    <div class="scpos">${pos.map(([k, label, id]) => `<figure>${w.shots?.[k] ? `<img alt="${label}" src="${w.shots[k]}">` : ''}${badge(area(id)?.score ?? null)}<figcaption>${label}</figcaption></figure>`).join('')}</div>
+    ${Number.isFinite(w.metrics.tempo) ? `<div class="sctempo"><span>Tempo</span><b>${w.metrics.tempo.toFixed(1)}:1</b>${badge(area('tempo')?.score ?? null)}</div>` : ''}
+    <p class="small muted scnote"><span>100 = a textbook tour swing</span>${q && q.areas.some(x => x.score === null) ? ` · <span>– = not visible from this angle</span>` : ''}</p>`;
+}
+const ICON = { feel: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/></svg>', drill: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M17 4v16M3 8v8M21 8v8M7 12h10"/></svg>' };
+// One fix, mostly picture: the title, yours next to the fix, the feel and the drill. The words are in the detailed analysis.
+function fixCard(s, top, S) {
+  const c = s.coach?.c, t = c?.top_fix, id = c ? t?.fault : top?.id, f = FAULTS[id];
+  if (!c && !top) return '<section class="card dothis fixv"><p class="eyebrow">Fix first</p><h2>No major faults found</h2><p>Film the other angle for a full picture.</p></section>';
+  const title = t?.title || PLAIN[id] || f?.name, feel = t?.feel || f?.feels[0], d = f?.drills[0];
+  return `<section class="card dothis fixv"><p class="eyebrow">${c ? 'Fix first · Claude coach' : 'Fix first'}</p><h2>${esc(title)}</h2>
+    ${f && anim.hasFaultAnim(id) ? `<div class="anim" data-anim="fault:${esc(id)}"></div>` : ''}${c ? '' : gaugeHTML(id, S)}
+    <div class="tiles">${feel ? `<div>${ICON.feel}<b>Feel</b><p>${esc(feel)}</p></div>` : ''}${t?.drill || d ? `<div>${ICON.drill}<b>Drill</b><p>${esc(t?.drill ? t.reps || t.drill : d.name)}</p>${t?.drill ? '' : `<p class="small">${esc(d.reps)}</p>`}</div>` : ''}</div></section>`;
+}
 const twinOf = s => s.sim ? sessions.find(x => x.sim && x !== s && x.view !== s.view && Math.abs(x.date - s.date) < 2000 && x.clips[0]?.name === s.clips[0]?.name) || null : null;
 // The ball numbers, the other camera angle and the priorities that belong to a session (faults Claude ruled out left out).
 function reportContext(s) {
@@ -942,6 +990,7 @@ async function renderSession(id) {
   const pracWhy = [...new Set(s.swings.filter(w => shot.isPractice(w)).map(w => w.practice === true ? 'marked by you' : w.shot?.by === 'sound' ? 'no impact sound' : w.shot?.by === 'ball' ? 'the ball stayed put' : w.shot?.by === 'slower' ? 'slower than the swing next to it' : w.shot?.by === 'stepped' ? 'taken away from where you hit the ball' : 'no impact sound and the ball stayed put'))].join('; ');
   const keyList = Object.keys(METRIC_INFO).filter(k => S[k]);
   const best = s.swings.slice(0, 24).filter(w => w.shots && w.shots.top);
+  const first = Math.max(0, s.swings.findIndex(w => swingScore(s, w)));
   const kpis = `<div class="kpis">
     ${S.tempo ? `<div class="kpi"><b>${S.tempo.mean.toFixed(1)}:1</b><span>Tempo (tour ≈ 3:1)</span></div>` : ''}
     ${S.downswing_s ? `<div class="kpi"><b>${S.downswing_s.mean.toFixed(2)} s</b><span>Downswing${S.downswing_s.n > 1 && S.downswing_s.std >= 0.005 ? ` ±${S.downswing_s.std.toFixed(2)}` : ''}</span></div>` : ''}
@@ -961,24 +1010,26 @@ async function renderSession(id) {
     <h1 id="sname">${esc(s.name)}</h1>
     <p class="muted"><span>${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount > 1 ? 's' : ''} · ${s.view === 'fo' ? 'Face on' : 'Down the line'}${s.clips.length > 1 ? ` · ${s.clips.length} videos` : ''}</span></p>
   </header>
-  ${ball ? simStory(ball, top, s) : ''}
-  ${s.coach?.c ? coachCard(s) : ''}
-  ${top ? s.coach?.c ? `<details class="card fold"><summary><div><h3>The app's own measurement</h3><span class="muted">${esc(PLAIN[top.id] || FAULTS[top.id]?.name)}</span></div></summary>${doThisCard(top, S, simNotes, s)}</details>` : doThisCard(top, S, simNotes, s)
-    : s.coach?.c ? '' : '<section class="card dothis"><h2>No major faults found</h2><p>Your numbers are inside the normal ranges for this camera angle. Film the other angle for a full picture.</p></section>'}
-
+  <section class="card score" id="scoreCard">${scoreCard(s, first)}</section>
+  ${fixCard(s, top, S)}
   ${s.coach?.c ? '' : coachCard(s)}
-
-  ${ball ? simCard(ball, simNotes, s, twin) : ''}
+  ${ball ? ballStrip(ball) : ''}
 
   <section class="card">
     <div class="row" style="justify-content:space-between"><h3 style="margin:0">Watch your swing</h3>
-      <select id="swsel" style="width:auto" aria-label="Choose swing">${s.swings.map((w, i) => `<option value="${i}">Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}${shot.isPractice(w) ? ' · practice' : ''}</option>`).join('')}</select></div>
+      <select id="swsel" style="width:auto" aria-label="Choose swing">${s.swings.map((w, i) => `<option value="${i}"${i === first ? ' selected' : ''}>Swing ${i + 1}${s.clips.length > 1 ? ` (video ${w.clip + 1})` : ''}${shot.isPractice(w) ? ' · practice' : ''}</option>`).join('')}</select></div>
     <div id="playerWrap" style="margin-top:12px"></div>
     <div class="row shotline" id="shotLine"></div>
   </section>
 
-  ${best.length ? `<section class="card"><h3>Key positions</h3><div class="strip" id="strip"></div>
-    <h3 style="margin-top:14px">Hand path</h3><p class="muted small"><span style="color:var(--blue)">■</span> backswing <span style="color:var(--rose)">■</span> downswing. A red line outside (toward the ball) the blue one means over the top.</p>
+  ${askSwing(s)}
+
+  <details class="deep" id="deep"><summary>Detailed analysis</summary>
+  ${s.coach?.c ? coachCard(s) : ''}
+  ${top ? s.coach?.c ? `<details class="card fold"><summary><div><h3>The app's own measurement</h3><span class="muted">${esc(PLAIN[top.id] || FAULTS[top.id]?.name)}</span></div></summary>${doThisCard(top, S, simNotes, s)}</details>` : doThisCard(top, S, simNotes, s) : ''}
+  ${ball ? simStory(ball, top, s) + simCard(ball, simNotes, s, twin) : ''}
+
+  ${best.length ? `<section class="card"><h3>Hand path</h3><p class="muted small"><span style="color:var(--blue)">■</span> backswing <span style="color:var(--rose)">■</span> downswing. A red line outside (toward the ball) the blue one means over the top.</p>
     <div class="strip" id="paths"></div></section>` : ''}
 
   ${kpis}
@@ -1005,12 +1056,11 @@ async function renderSession(id) {
     ${(s.skipped || []).map(k => `<li>${esc(k.id === '*' ? '' : (FAULTS[k.id]?.name || k.id) + ': ')}not judged, ${esc(k.reason)}.</li>`).join('')}
   </ul></section>` : ''}
   <section class="card"><h3>What a single camera can't see</h3>${s.sim ? '<p class="muted">This swing was measured from the simulator\'s replay filmed off its screen, so the body numbers are a little rougher than from your own tripod video. The club and ball numbers come straight from RangeX.</p>' : ''}<p class="muted">Club face angle, true club path and precise hip rotation need a launch monitor or a second camera angle. The club path here is inferred from your hands. Turn numbers are estimates. Treat this as measured body data read against known fundamentals, alongside a coach's eye.</p>
-    </section>`;
+    <p class="muted">The score compares the body positions this camera shows with textbook ranges. It does not include the club face, the strike or where the ball went, and it can be a few points off.</p></section>
+  </details>`;
 
   // key-position strip
   if (best.length) {
-    const rep = best[0];
-    $('#strip').innerHTML = ['address', 'top', 'impact', 'finish'].map(k => `<figure><img alt="${k} position" src="${rep.shots[k]}"><figcaption>${k[0].toUpperCase() + k.slice(1)}</figcaption></figure>`).join('');
     $('#paths').innerHTML = best.map((w, i) => `<figure><img alt="hand path swing ${i + 1}" src="${w.shots.path}"><figcaption>Swing ${s.swings.indexOf(w) + 1}</figcaption></figure>`).join('');
   }
   wireCoach(s);
@@ -1073,9 +1123,10 @@ async function renderSession(id) {
     });
   };
   $('#shotSend')?.addEventListener('click', e => sendDiag(e.currentTarget));
-  shotLine(0);
-  $('#swsel').addEventListener('change', e => { mountPlayer(s, +e.target.value); shotLine(+e.target.value); });
-  mountPlayer(s, 0);
+  shotLine(first);
+  $('#swsel').addEventListener('change', e => { const i = +e.target.value; mountPlayer(s, i); shotLine(i); $('#scoreCard').innerHTML = scoreCard(s, i); });
+  $('#scoreCard').addEventListener('click', e => { const b = e.target.closest('[data-sw]'); if (b) { $('#swsel').value = b.dataset.sw; $('#swsel').dispatchEvent(new Event('change')); $(`#scoreCard [data-sw="${b.dataset.sw}"]`)?.focus({ preventScroll: true }); } });
+  mountPlayer(s, first);
 }
 
 // Average of the simulator shots stored with a session (usually one per video).
@@ -1108,18 +1159,21 @@ async function fixSimClub(list, club) {
   if (/^\d{2}°$/.test(nc)) settings.rxWedge = nc; else if (/H$/.test(nc)) settings.rxHybrid = nc;
   await saveKV('settings', settings); await saveKV('range', rangeSessions);
 }
-// One sentence that joins what the ball did (RangeX) and what the body did (the video), with the three numbers that show it.
+// One sentence that joins what the ball did (RangeX) and what the body did (the video).
 function simStory(b, top, s) {
   const flip = s.handed === 'left' ? -1 : 1, p = b.path * flip, ftp = b.faceToPath * flip, fin = Number.isFinite;
   const path = !fin(p) ? '' : Math.abs(p) < 1.5 ? 'the path was about square' : p > 0 ? `the path was ${Math.abs(p).toFixed(1)}° in-to-out` : `the path was ${Math.abs(p).toFixed(1)}° out-to-in`;
   const face = !fin(ftp) ? '' : Math.abs(ftp) < 1.5 ? 'the face square to it, so it flew fairly straight' : ftp > 0 ? `the face ${Math.abs(ftp).toFixed(1)}° open to it, so it curved ${s.handed === 'left' ? 'left' : 'right'}` : `the face ${Math.abs(ftp).toFixed(1)}° closed to it, so it curved ${s.handed === 'left' ? 'right' : 'left'}`;
   const ball = [path, face].filter(Boolean).join(', with ');
   const body = s.coach?.c ? String(s.coach.c.headline).replace(/\.$/, '') : top ? `${PLAIN[top.id] || FAULTS[top.id]?.name}${top.severity > 0.5 ? '' : ' (a little)'}` : 'no major fault on this angle';
-  const big = (label, val) => `<div><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
   return `<section class="card story"><p class="eyebrow">RangeX · ${esc(b.club)}${b.n > 1 ? ` · ${b.n} shots` : ''}</p>
     <p class="st"><b class="ball">Ball:</b> ${esc(ball ? ball[0].toUpperCase() + ball.slice(1) : 'no path or face reading')}.</p>
-    <p class="st"><b class="body">Body:</b> ${esc(body)}.${top || s.coach?.c ? ' <span>Fix the body first (below): the ball numbers are how you\'ll know it worked.</span>' : ''}</p>
-    <div class="big3">${big('Carry', fin(b.carry) ? dist(b.carry) + ' ' + U() : '–')}${big('Club path', lrTxt(b.path))}${big('Face to path', lrTxt(b.faceToPath))}</div></section>`;
+    <p class="st"><b class="body">Body:</b> ${esc(body)}.${top || s.coach?.c ? ' <span>Fix the body first: the ball numbers are how you\'ll know it worked.</span>' : ''}</p></section>`;
+}
+// The three ball numbers that matter most, no words.
+function ballStrip(b) {
+  const big = (label, val) => `<div><b>${esc(val)}</b><span>${esc(label)}</span></div>`;
+  return `<section class="card"><p class="eyebrow">RangeX · ${esc(b.club)}${b.n > 1 ? ` · ${b.n} shots` : ''}</p><div class="big3">${big('Carry', Number.isFinite(b.carry) ? dist(b.carry) + ' ' + U() : '–')}${big('Club path', lrTxt(b.path))}${big('Face to path', lrTxt(b.faceToPath))}</div></section>`;
 }
 function simCard(b, notes, s, twin) {
   const cell = (label, val) => `<div class="kpi"><b>${val}</b><span>${esc(label)}</span></div>`;
@@ -1185,7 +1239,7 @@ function lineChart(svg, pts, info = {}, kind = 'line') {
   const Y = v => P.t + (hi - v) / (hi - lo) * (H - P.t - P.b);
   let out = '';
   if (info.good) out += `<rect x="${P.l}" width="${W - P.l - P.r}" y="${Y(info.good[1])}" height="${Math.max(0, Y(info.good[0]) - Y(info.good[1]))}" fill="var(--ok)" opacity=".14"/>`;
-  for (const t of [lo + pad, (lo + hi) / 2, hi - pad]) out += `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--line)"/><text x="${P.l - 6}" y="${Y(t) + 4}" text-anchor="end">${fmtMetric('', t)}</text>`;
+  for (const t of [lo + pad, (lo + hi) / 2, hi - pad]) out += `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--line)"/><text x="${P.l - 6}" y="${Y(t) + 4}" text-anchor="end">${info.int ? Math.round(t) : fmtMetric('', t)}</text>`;
   if (kind === 'bars') {
     const bw = Math.max(4, Math.min(36, (W - P.l - P.r) / pts.length * 0.6));
     const x0 = i => P.l + (i + 0.5) * (W - P.l - P.r) / pts.length;
@@ -1218,15 +1272,21 @@ function renderProgress() {
     verdictLine = `${word}: ${plainValue(tk, a)} → ${plainValue(tk, b)} (target ${g0 <= 0 && g1 > 0 && ONE_SIDED.has(tk) ? 'under ' + plainValue(tk, g1) : plainValue(tk, g0) + ' to ' + plainValue(tk, g1)}).`;
   }
   const vSel = tList.length ? tList[0].view : sessions.some(s => s.view === 'dtl') ? 'dtl' : 'fo';
+  // one point per swing session (the two angles of a simulator swing share a score), only from the same camera angle as the
+  // latest: each angle judges different positions, so their scores are not compared
+  const angle = s => twinOf(s) ? 'both' : s.view;
+  const every = sessions.filter((s, i) => !sessions.slice(0, i).includes(twinOf(s))).map(s => ({ s, n: sessionScore(s) })).filter(x => x.n !== null).reverse(), last = every.at(-1), scored = last ? every.filter(x => angle(x.s) === angle(last.s)) : [];
+  const scoreOf = new Map(sessions.map(s => [s, sessionScore(s)]));
   view.innerHTML = `<h1>Progress</h1>
+  ${last ? `<section class="card score"><div class="sctop">${ring(last.n)}<div><h2>${esc(bandWord(last.n))}</h2><p class="small"><span>Latest score</span> · <span>${{ both: 'both angles', dtl: 'down the line', fo: 'face on' }[angle(last.s)]}</span></p>${scored.length > 1 ? `<p class="small muted"><span>Best ${Math.max(...scored.map(x => x.n))}</span> · <span>First ${scored[0].n}</span></p>` : ''}</div></div>${scored.length > 1 ? '<svg class="chart" id="scoreTrend"></svg>' : ''}</section>` : ''}
   ${top && tInfo ? `<section class="card"><p class="eyebrow">Your #1 fix</p><h2 style="margin:2px 0">${esc(PLAIN[top.id] || FAULTS[top.id]?.name)}</h2>
     <p class="big-verdict">${esc(verdictLine || (tList.length < 2 ? 'Film the same angle again after some practice to see whether it\'s getting better.' : ''))}</p>
     <svg class="chart" id="topTrend"></svg><p class="muted small">${esc(tInfo.label)}${tInfo.unit === ' TL' ? ' (estimate)' : ''} · shaded band = target · filled dots = your own videos, rings = RangeX replays (rougher)</p></section>` : ''}
   <section class="card"><div class="row" style="justify-content:space-between"><h3>Other measures</h3>
     <div class="row"><div class="seg" id="pv"><button data-v="dtl">Down the line</button><button data-v="fo">Face on</button></div><select id="pm" style="width:auto"></select></div></div>
     <svg class="chart" id="trend"></svg><p class="muted small" id="trendNote"></p></section>
-  <section class="card list"><h3>All sessions</h3>${sessions.map(s => `<a class="sess" href="#session-${esc(s.id)}"><span><b>${esc(s.name)}</b><br><span class="muted small">${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount === 1 ? '' : 's'} · ${s.view === 'fo' ? 'face on' : 'down the line'}${s.sim ? ' · RangeX' : ''}</span></span><span class="muted small">${s.faults[0] ? esc(PLAIN[s.faults[0].id] || FAULTS[s.faults[0].id]?.area || '') : 'No major fault'}</span></a>`).join('')}</section>`;
-  const drawTop = () => { const el = $('#topTrend'); if (el) lineChart(el, tList.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[tk].mean, hollow: !!s.sim })), tInfo); };
+  <section class="card list"><h3>All sessions</h3>${sessions.map(s => `<a class="sess" href="#session-${esc(s.id)}"><span><b>${esc(s.name)}</b><br><span class="muted small">${fmtDate(s.date)} · ${s.swingCount} swing${s.swingCount === 1 ? '' : 's'} · ${s.view === 'fo' ? 'face on' : 'down the line'}${s.sim ? ' · RangeX' : ''}</span></span>${badge(scoreOf.get(s))}</a>`).join('')}</section>`;
+  const drawTop = () => { const sc = $('#scoreTrend'); if (sc) lineChart(sc, scored.map(({ s, n }) => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: n, hollow: !!s.sim })), { good: [90, 100], int: true }); const el = $('#topTrend'); if (el) lineChart(el, tList.map(s => ({ x: new Date(s.date).toLocaleDateString(i18n.locale(), { month: 'short', day: 'numeric' }), y: s.summary[tk].mean, hollow: !!s.sim })), tInfo); };
   drawTop();
   let pv = vSel;
   const draw = () => {
@@ -1661,8 +1721,8 @@ function renderPractice(fromSync) {
     </div>
     ${c.flagged.length ? `<p class="muted small">${c.flagged.length} shot${c.flagged.length === 1 ? '' : 's'} had club numbers the launch monitor clearly misread (${esc(c.flagged[0].why)}); only ${c.flagged.length === 1 ? 'its' : 'their'} ball flight is used.</p>` : ''}
     <div class="gw">
-      <div><h3 class="good">Doing well</h3>${c.good.length ? `<ul>${c.good.map(g => `<li><b>${esc(g.title)}</b> ${esc(unitsText(g.text))}</li>`).join('')}</ul>` : '<p class="muted small">Nothing at target level yet.</p>'}</div>
-      <div><h3 class="bad">Work on</h3>${c.work.length ? c.work.map((w, i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(w.title)}</summary><p>${esc(unitsText(w.text))}</p>${drillHTML({ feel: w.feel, drill: unitsText(w.drill), check: unitsText(w.check) })}</details>`).join('') : '<p class="muted small">Nothing stands out. Keep it sharp.</p>'}</div>
+      <div><h3 class="good">Doing well</h3>${c.good.length ? c.good.map(g => `<details><summary>${esc(g.title)}</summary><p>${esc(unitsText(g.text))}</p></details>`).join('') : '<p class="muted small">Nothing at target level yet.</p>'}</div>
+      <div><h3 class="bad">Work on</h3>${c.work.length ? c.work.map(w => `<details><summary>${esc(w.title)}</summary><p>${esc(unitsText(w.text))}</p>${drillHTML({ feel: w.feel, drill: unitsText(w.drill), check: unitsText(w.check) })}</details>`).join('') : '<p class="muted small">Nothing stands out. Keep it sharp.</p>'}</div>
     </div>
   </section>
   <section class="grid pcharts">

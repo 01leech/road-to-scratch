@@ -48,6 +48,7 @@ Everything can be exported as a JSON backup from the same tab.
 | Path | What |
 |---|---|
 | `js/analysis.js` | Swing detection, metrics, fault rules (pure functions, unit-testable) |
+| `js/score.js` | Swing score out of 100 (100 = every visible position in the textbook range) |
 | `js/coach.js` | Fault library, priorities, practice plan |
 | `js/pose.js` | Video → pose with MediaPipe; drawing helpers |
 | `js/app.js` | Screens and storage glue |

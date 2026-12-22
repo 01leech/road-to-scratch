@@ -6,6 +6,7 @@ on-course stats the owner copies from Arccos (Arccos Golf Air sensors, Arccos ra
 
 ## How the app works
 - `js/pose.js`: MediaPipe Pose Landmarker (vendored in `lib/`, models in `models/`) runs per video frame in the browser.
+- `js/score.js`: score out of 100 for a swing, from the same metrics (ranges per camera angle; test `node test/score.mjs`). Reports lead with score, pictures and one fix; long text belongs under "Detailed analysis".
 - `js/analysis.js`: finds swings (address/top/impact/finish), computes metrics, and `diagnose()` turns them into faults: each needs two separate checks to agree, one alone goes to `unsure`. Bump `RULES` when metrics or rules change (stored sessions are then measured again from their poses).
   Pure functions; no DOM. Distances are in torso lengths (TL) so they don't depend on camera distance.
 - `js/coach.js`: fault library (`FAULTS`), priorities that blend faults with Arccos stats, weekly plan.
