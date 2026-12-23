@@ -2,6 +2,8 @@
 // Text reading is Tesseract (vendored in lib/tesseract, loaded only when needed); everything runs on the device.
 // The pure helpers (label matching, grid, value parsing, checks, voting) are exported for tests.
 
+import { locate, readPanel, pool_ as poolCuts, settle, digitsNet } from './panelread.js';
+
 // key, label words, column and row in RangeX's 4-wide grid, decimals shown
 export const FIELDS = [
   ['height', ['HEIGHT'], 0, 0, 1], ['carry', ['CARRY'], 1, 0, 1], ['total', ['TOTAL'], 2, 0, 1], ['clubSpeed', ['CLUB', 'SPEED'], 3, 0, 1],
@@ -322,6 +324,28 @@ function otsu(vals) {
   return thr;
 }
 
+// The panel read by its own reader (js/panelread.js): { grid, found, cand } or null, and then the text reader below is
+// tried instead. The reader needs its file (lib/rangex-digits.bin, kept offline by the service worker).
+const pixels = c => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+async function readExact(canvas) {
+  let net; try { net = await digitsNet(); } catch { return null; }
+  const r = readPanel(pixels(canvas), net); if (!r) return null;
+  const words = Object.keys(r.grid.cells).length;
+  return { grid: r.grid, found: Math.min(words, r.grid.n), cand: r.cand };
+}
+// Candidates from one picture or several video frames -> values in vote()'s shape. sure: clearly ahead of any other
+// reading, or confirmed by the fields it is tied to.
+const TIE = { smash: 'smash', ballSpeed: 'smash', clubSpeed: 'smash', face: 'ftp', path: 'ftp', faceToPath: 'ftp' };
+export function settleReadings(cands) {
+  const cand = {}; for (const f of FIELDS) cand[f.key] = poolCuts(cands.map(c => c[f.key] || []).filter(l => l.length));
+  const { values, tied } = settle(cand), out = {};
+  for (const [k, x] of Object.entries(values)) {
+    const fits = TIE[k] ? tied[TIE[k]] : undefined; // true: adds up; false: doesn't; undefined: a partner is missing
+    out[k] = { v: x.v, votes: cands.length, conf: Math.round(100 * Math.exp(x.lp)), margin: x.margin, alts: [], sure: fits === true ? x.lp > -3 : fits === false ? x.margin > 7 && x.lp > -0.1 : x.margin > 2.5 && x.lp > -1.2 };
+  }
+  return out;
+}
+
 // Read one frame (a canvas). Returns { grid, readings } or null when there is no RangeX shot panel in it.
 // region: where the panel was in the last frame, to read less of the picture.
 export async function readGrid(canvas, region) {
@@ -375,6 +399,8 @@ export async function readGrid(canvas, region) {
   return grid ? { grid, found: best.found } : null;
 }
 export async function readFrame(canvas, region) {
+  const exact = readFrame.old ? null : await readExact(canvas);
+  if (exact) { readGrid.last = { size: [canvas.width, canvas.height], panel: exact.found }; return exact; }
   const w = await engine();
   const gf = await readGrid(canvas, region);
   if (!gf) return null;
@@ -416,7 +442,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal, hint, 
   const W = v.videoWidth, H = v.videoHeight, s = Math.min(1, 1920 / Math.max(W, H));
   const canvas = OffscreenCanvasOr(W * s, H * s), g = canvas.getContext('2d', { willReadFrequently: true });
   const times = dur > 0.5 ? [0.5, 0.75, 0.3, 0.9, 0.15].map(f => f * dur) : [0];
-  const readings = [], track = [], clubs = [], tries = []; let shapeOut = null; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
+  const readings = [], cands = [], track = [], clubs = [], tries = []; let shapeOut = null; let clubPic = null, pic = null, misses = 0, region = null, speed = 0;
   for (let i = 0; i < times.length; i++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     onProgress(i / times.length);
@@ -429,24 +455,24 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal, hint, 
       if (!r && region) { r = await readFrame(canvas); fl.b = readGrid.last; }
     } catch (e) { if (e && e.name === 'AbortError') throw e; fl.error = String(e && e.message || e); }
     fl.ok = !!r;
-    if (!r) { if (++misses >= 4 && !readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
+    if (!r) { if (++misses >= 4 && !readings.length && !cands.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; } continue; }
     region = panelBox(canvas, r.grid, 0.5);
     if ((!shapeOut || shapeOut.n < 7 && r.found >= 7) && r.found >= 5 && !r.grid.prior) { const g = r.grid; shapeOut = [g.gx[0], g.gx[1], g.gy[0], g.gy[1]].map(x => +(x / canvas.width).toFixed(5)); shapeOut.n = r.found; if (!shape) readGrid.shape = shapeOut; }
-    readings.push(r.readings);
+    if (r.cand) cands.push(r.cand); else readings.push(r.readings);
     track.push([times[i], r.grid.gx, r.grid.gy]);
     if (!pic) { pic = panelPicture(canvas, r.grid); speed = playSpeed(await readText(canvas, r.grid, SPEED_BOX, 'x1:248')); }
     const ci = clubs.length ? null : {};
     clubs.push(await readClubText(canvas, r.grid, { info: ci }).catch(() => ''));
     if (ci) clubPic = { strip: ci.pic, area: ci.area, miss: ci.miss };
-    if (readings.length >= 3) { const vt = vote(readings); if (FIELDS.every(f => vt[f.key]?.sure) && voteClub(clubs).sure) break; }
+    if (readings.length >= 3 || cands.length >= 2) { const vt = cands.length ? settleReadings(cands) : vote(readings); if (FIELDS.every(f => vt[f.key]?.sure) && voteClub(clubs).sure) break; }
   }
-  if (!readings.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; }
+  if (!readings.length && !cands.length) { onProgress(1); return { none: true, tries, size: [canvas.width, canvas.height] }; }
   // where the screen is through the whole video (the phone moves), for cutting the replay out of it
   if (track.length) for (let t = 0.2; t < dur; t += 0.8) {
     if (track.some(k => Math.abs(k[0] - t) < 0.4)) continue;
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     await seek(v, t); g.drawImage(v, 0, 0, canvas.width, canvas.height);
-    const gf = await readGrid(canvas, region).catch(() => null);
+    const own = locate(pixels(canvas)), gf = own ? { grid: own } : await readGrid(canvas, region).catch(() => null);
     if (gf) track.push([t, gf.grid.gx, gf.grid.gy]);
   }
   onProgress(1);
@@ -456,7 +482,7 @@ export async function readVideo(v, seek, { onProgress = () => {}, signal, hint, 
   const gridShape = shapeOut && shapeOut.slice(); // plain array for settings
   const panel = region && [region[0] / canvas.width, region[1] / canvas.height, region[2] / canvas.width, region[3] / canvas.height].map(x => +x.toFixed(4));
   freeCanvas(canvas);
-  return { panel, gridShape, tries, values: vote(readings), frames: readings.length, pic, club: cv.club, clubSure: cv.sure, clubLikely: !!cv.likely, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
+  return { panel, gridShape, tries, values: cands.length ? settleReadings(cands) : vote(readings), exact: !!cands.length, frames: cands.length || readings.length, pic, club: cv.club, clubSure: cv.sure, clubLikely: !!cv.likely, clubText: cv.text, clubTexts: clubs, clubPic, speed: speed || 4, track: track.map(([t, gx, gy]) => [t, gx.map(x => x * sc), gy.map(y => y * sc)]) };
 }
 
 // The replay speed ("x1:4") under the front replay, in grid units.
@@ -485,7 +511,13 @@ export async function readText(canvas, grid, [c0, c1, r0, r1], whitelist, k = 3,
 // strip is enlarged smoothly to ~44 px text and handed to Tesseract as dark-on-white grey, not as hard black and
 // white, which merges the small digits (6 vs 8).
 export const CLUB_AREA = [-1.9, 0.4, -6.8, -5.3];
-export async function readClubText(canvas, grid, { box = CLUB_AREA, psm = '7', bin = false, info } = {}) { // bin: hard black and white (worse; kept for tests)
+// The club sits far above the labels, so a small tilt error puts the box a line off: then the lines around it are tried.
+export async function readClubText(canvas, grid, opts = {}) {
+  const t = await clubTextIn(canvas, grid, opts); if (opts.box || clubFromScreen(t)) return t;
+  for (const d of [0.6, -0.6]) { const [a, b, c, e] = CLUB_AREA, u = await clubTextIn(canvas, grid, { ...opts, box: [a, b, c + d, e + d] }); if (clubFromScreen(u)) return u; }
+  return t;
+}
+async function clubTextIn(canvas, grid, { box = CLUB_AREA, psm = '7', bin = false, info } = {}) { // bin: hard black and white (worse; kept for tests)
   const [c0, c1, r0, r1] = box;
   const at = (c, r) => [grid.gx[0] * c + grid.gx[1] * r + grid.gx[2], grid.gy[0] * c + grid.gy[1] * r + grid.gy[2]];
   const pts = [at(c0, r0), at(c1, r0), at(c0, r1), at(c1, r1)];
@@ -650,19 +682,24 @@ export async function pictureCanvas(file) {
 }
 export async function readImage(file, { hint, shape, canvas } = {}) {
   canvas ||= await pictureCanvas(file);
-  const colours = screenColours(canvas);
-  if (!colours.yes) { freeCanvas(canvas); return { none: true, colours, size: [canvas.width, canvas.height] }; }
-  readGrid.shape = shape || null; readGrid.hint = hint || null;
-  let r = null, err = null;
-  try { r = await readFrame(canvas); } catch (e) { err = String(e && e.message || e); }
+  const colours = screenColours(canvas), size = [canvas.width, canvas.height];
+  // the label pattern decides (a dark or distant screen has too little blue for the colour check); the text reader is
+  // only worth its time when the colours look right
+  let r = readFrame.old ? null : await readExact(canvas), err = null;
+  if (r) { colours.yes = true; readGrid.last = { size, panel: r.found }; }
+  else if (!colours.yes) { freeCanvas(canvas); return { none: true, colours, size }; }
+  else {
+    readGrid.shape = shape || null; readGrid.hint = hint || null;
+    try { r = await readFrame(canvas); } catch (e) { err = String(e && e.message || e); }
+  }
   const tries = [{ t: 0, a: readGrid.last, ok: !!r, ...(err ? { error: err } : {}) }];
-  if (!r) { freeCanvas(canvas); return { none: true, colours, tries, size: [canvas.width, canvas.height] }; }
+  if (!r) { freeCanvas(canvas); return { none: true, colours, tries, size }; }
   const ci = {};
   const clubText = await readClubText(canvas, r.grid, { info: ci }).catch(() => '');
   const cv = voteClub([clubText]);
   const region = panelBox(canvas, r.grid, 0.5);
   const panel = [region[0] / canvas.width, region[1] / canvas.height, region[2] / canvas.width, region[3] / canvas.height].map(x => +x.toFixed(4));
-  const out = { colours, tries, panel, values: vote([r.readings]), frames: 1, pic: panelPicture(canvas, r.grid), club: cv.club, clubSure: false, clubLikely: !!cv.likely, clubText: cv.text, clubTexts: [clubText], clubPic: { strip: ci.pic, area: ci.area, miss: ci.miss } };
+  const out = { colours, tries, panel, values: r.cand ? settleReadings([r.cand]) : vote([r.readings]), exact: !!r.cand, frames: 1, pic: panelPicture(canvas, r.grid), club: cv.club, clubSure: false, clubLikely: !!cv.likely, clubText: cv.text, clubTexts: [clubText], clubPic: { strip: ci.pic, area: ci.area, miss: ci.miss } };
   freeCanvas(canvas);
   return out;
 }

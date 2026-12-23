@@ -10,14 +10,14 @@ import * as anim from './anim.js';
 import * as i18n from './i18n.js';
 import * as shot from './shot.js';
 import { parseArccos, parseShots, summarizeShots, practiceInsights, applyPractice } from './imports.js';
-import { practiceReport, TARGETS } from './practice.js';
+import { practiceReport, practiceDays, wayOff, TARGETS } from './practice.js';
 import { gameVerdict } from './verdict.js';
 import { scoreSwing, band, bandWord } from './score.js';
 import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.22-g';
+export const VERSION = '2026.12.23-a';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -88,12 +88,13 @@ function route() {
   // the Course tab was folded into Data & settings (and My game): old links land there
   const REDIRECT = { course: 'data', quiz: 'plan' }; // the Course tab and the Strategy quiz were removed
   if (REDIRECT[h]) { location.replace('#' + REDIRECT[h]); return; }
-  const tab = h.startsWith('session-') ? 'progress' : ['faults', 'bay'].includes(h) ? 'plan' : h;
+  const tab = h.startsWith('session-') ? 'progress' : h.startsWith('day-') ? 'practice' : ['faults', 'bay'].includes(h) ? 'plan' : h;
   document.querySelectorAll('.tabs a, .gear').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
   if (h.startsWith('session-')) renderSession(h.slice(8));
   else if (h === 'progress') renderProgress();
   else if (h === 'plan') renderPlan();
   else if (h === 'practice') renderPractice();
+  else if (h.startsWith('day-')) renderDay(h.slice(4));
   else if (h === 'faults') renderFaults();
   else if (h === 'bay') renderBay();
   else if (h === 'data') renderData();
@@ -208,16 +209,16 @@ function batchSummary() {
     <div class="go">${rep.length && sessionScore(rep[0]) !== null ? badge(sessionScore(rep[0])) : ''}${rep.map(q => `<a class="btn small" href="#session-${esc(q.id)}">${rep.length > 1 ? (q.view === 'fo' ? 'Face on' : 'Behind') : 'Report'}</a>`).join('')}</div></div>`).join('');
   const done = rows.filter(r => r.st !== 'bad').length, nSaved = runLog.filter(x => /^saved to Practice/.test(x.shot || '')).length;
   return { title: sim ? 'Today at the bay' : `Done: ${nVid} videos`, text: `${done} of ${nVid} ${runLog.every(x => x.photo) ? 'picture' + (nVid === 1 ? '' : 's') + ' read' : runLog.some(x => x.photo) ? 'videos and pictures done' : 'video' + (nVid === 1 ? '' : 's') + ' analysed'}${nSaved ? `, ${nSaved} new shot${nSaved === 1 ? '' : 's'} saved to Practice` : ''}.`,
-    html: `${fixCard}${clubRows ? `<table class="bstab"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Club mph</th></tr></thead><tbody>${clubRows}</tbody></table>` : ''}<div class="vlist2">${vids}</div>` };
+    html: `${fixCard}${clubRows ? `<table class="bstab"><thead><tr><th>Club</th><th>Shots</th><th>Carry</th><th>Club mph</th></tr></thead><tbody>${clubRows}</tbody></table>` : ''}${(k => k ? `<p><a class="btn primary" href="#day-${k}">See how the day went</a></p>` : '')(runLog.filter(x => /saved|already/.test(x.shot || '')).map(x => x.day).filter(Boolean).sort().pop())}<div class="vlist2">${vids}</div>` };
 }
 // One line per video for the finished card.
 function runLine(x) {
   const n = x.video;
   if (x.error) return `${n}: stopped (${x.error})`;
-  if (x.photo) return x.shot ? `${n}: photo of the RangeX numbers · club ${x.club} (${x.clubFrom === 'picked' ? 'picked: the screen club wasn\'t clear' : 'read from the screen: check it'}) · ${x.shot}` : `${n}: ${x.kind === 'screen' ? 'RangeX screen, but the shot numbers couldn\'t be read' : 'not a picture of the RangeX shot screen (skipped)'}`;
+  if (x.photo) return x.shot ? `${n}: photo of the RangeX numbers · club ${x.club} (${x.clubFrom === 'picked' ? 'picked: the screen club wasn\'t clear' : 'read from the screen'}) · ${x.shot}` : `${n}: ${x.kind === 'screen' ? 'RangeX screen, but the shot numbers couldn\'t be read' : 'not a picture of the RangeX shot screen (skipped)'}`;
   if (x.kind === 'screen') return `${n}: RangeX screen, but the shot numbers couldn't be read on this phone (skipped)`;
   if (x.rx === 'shot panel not readable') return `${n}: looked like the RangeX screen, but the shot numbers couldn't be read; analysed as a normal swing video (${x.swings || 0} swings)`;
-  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : x.clubFrom === 'screen, one clear read' ? 'read from the screen on one frame: check it' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
+  if (x.rx) return `${n}: RangeX screen · club ${x.club} (${x.clubFrom === 'screen' ? 'read from the screen' : x.clubFrom === 'screen, one clear read' ? 'read from the screen on one frame' : 'picked: the screen club wasn\'t clear'}) · ${x.shot || ''} · swing found: ${x.swings ? Object.values(x.swings).filter(Boolean).length + ' of 2 angles' : 'no'}${x.relaxed ? ' (' + x.relaxed.length + ' with looser checks)' : ''}`;
   if (x.kind) return `${n}: not the RangeX screen, analysed as a swing video (${x.picked}) · ${x.swings || 0} swings${x.practice ? `, ${x.practice} practice cut out` : ''}${x.why?.length ? ' (' + x.why.join('; ') + ')' : ''}`;
   return `${n}: not finished`;
 }
@@ -438,7 +439,7 @@ function refreshCoach(sentOnly) {
   if (busy || (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) || view.querySelector('video')?.paused === false) return;
   const y = scrollY, back = () => scrollTo(0, y);
   if (h.startsWith('session-')) { const s = sessions.find(x => x.id === h.slice(8)); if (!s || !$('#coachCard') || (sentOnly && s.coach?.c)) return; if (s.coach?.c) renderSession(s.id).then(back); else { $('#coachCard').outerHTML = coachCard(s); wireCoach(s); } }
-  else if (h === 'plan') { renderPlan(); back(); } else if (h === 'practice') { renderPractice(true); back(); } else if (h === 'analyze') drawRx();
+  else if (h === 'plan') { renderPlan(); back(); } else if (h === 'practice') { renderPractice(true); back(); } else if (h.startsWith('day-') && !document.querySelector('#view .shoted')) { renderDay(h.slice(4)); back(); } else if (h === 'analyze') drawRx();
 }
 const itemsFor = s => outbox.filter(o => o.refs?.sessions?.includes(s.id) && (o.kind === 'swing' || o.kind === 'question') && !o.done);
 const waitText = o => o.sent ? 'Claude has it. The answer comes back here by itself, usually within a few minutes, at most about an hour (at night, the next morning).' : syncCfg?.sendError ? syncCfg.sendError : 'Sending to Claude… Keep the app open, it takes about a minute.';
@@ -549,8 +550,15 @@ async function analyseFiles(files, opts = {}) {
     // Same screen every time: metres and mph, RangeX's layout. Save straight away when the numbers add up; otherwise ask.
     let shotRec = null, refs = null;
     const metres = rx.metres ?? settings.rxMetres !== false;
-    if (shotClub && (Number.isFinite(vals.carry) || Number.isFinite(vals.total)) && !screen.checks(vals).size && !rx.needsCheck) {
-      shotRec = screen.toShot(vals, { club: imp.normClub(shotClub), metres, date: imp.dayKey(when) });
+    lg.day = imp.dayKey(when);
+    // Numbers that weren't clear, or can't be right, are left out rather than asked about (Claude fills them in from the
+    // picture; the practice day lists what is missing). Only a shot without a club or a distance has to wait.
+    const unsure = Object.keys(vals).filter(k => !rx.values[k].sure), all = screen.toShot(vals, { club: imp.normClub(shotClub), metres });
+    const out = new Set([...(rx.exact ? unsure : []), ...Object.keys(wayOff(all))]), clear = Object.fromEntries(Object.entries(vals).filter(([k]) => !out.has(k)));
+    const gone = screen.FIELDS.map(f => f.key).filter(k => k !== 'sideSpin' && !Number.isFinite(clear[k]));
+    if (shotClub && (Number.isFinite(clear.carry) || Number.isFinite(clear.total)) && (rx.exact || (!screen.checks(vals).size && !out.size))) {
+      shotRec = screen.toShot(clear, { club: imp.normClub(shotClub), metres, date: imp.dayKey(when) });
+      if (gone.length && rx.exact) { shotRec.missing = gone; lg.missing = gone; }
       const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
       rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
       refs = { shotId: imp.shotId(shotRec) };
@@ -560,7 +568,7 @@ async function analyseFiles(files, opts = {}) {
       await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
     }
     if (images) await queueShot(lg, { images, name: file.name || 'photo', reading: { club: fromScreen || '', clubText: rx.clubTexts, unit: metres ? 'm' : 'yd', values: vals },
-      refs: { ...refs, club: shotClub, date: imp.dayKey(when), rxId: imp.shotId(screen.toShot(vals, { club: shotClub, metres })) } });
+      refs: { ...refs, club: shotClub, date: imp.dayKey(when), rxId: imp.shotId(shotRec || screen.toShot(vals, { club: shotClub, metres })) } });
     return { shotRec, shotClub, listClub, vals };
   }
   try {
@@ -1507,11 +1515,25 @@ const RX_ROWS = [['carry', 'Carry', 'dist'], ['total', 'Total', 'dist'], ['heigh
 const rxShow = (k, v) => !Number.isFinite(v) ? '' : screen.SIGNED.has(k) ? (v === 0 ? '0' : Math.abs(v).toFixed(screen.FIELDS.find(f => f.key === k).dec) + (v < 0 ? 'L' : 'R')) : v.toFixed(screen.FIELDS.find(f => f.key === k).dec);
 // What the user typed: "5.0L", "5 L", "-5" (left), "1.5R", "39.7".
 function rxRead(k, t) {
-  t = String(t || '').trim().toUpperCase(); if (!t) return NaN;
-  const m = t.match(/^([+-]?\d+(?:[.,]\d+)?)\s*([LR])?$/); if (!m) return NaN;
-  let v = parseFloat(m[1].replace(',', '.'));
-  if (m[2] === 'L') v = -Math.abs(v); else if (m[2] === 'R') v = Math.abs(v);
-  return v;
+  t = String(t || '').trim().toUpperCase().replace(/[−–—]/g, '-').replace(/[°\s]/g, ''); if (!t) return NaN;
+  const m = t.match(/^(L|R)?([+-]?\d*[.,]?\d+)(L|R|LEFT|RIGHT)?$/); if (!m) return NaN;
+  let v = parseFloat(m[2].replace(',', '.')); const side = (m[3] || m[1] || '')[0];
+  if (side === 'L') v = -Math.abs(v); else if (side === 'R') v = Math.abs(v);
+  return v || 0;
+}
+// One number to type. Fields with a direction or a minus get the full keyboard and a button that flips L/R or +/−.
+const RX_NEG = new Set(['attack', 'launch']);
+function rxInput(k, v, unit = '') {
+  const lr = screen.SIGNED.has(k), neg = RX_NEG.has(k);
+  return `<span class="lrw"><input data-k="${k}" inputmode="${lr || neg ? 'text' : 'decimal'}" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${esc(rxShow(k, v))}" placeholder="${lr ? '1.5L' : k === 'attack' ? '-2.4' : unit === 'dist' ? '' : esc(unit)}">${lr ? `<button type="button" data-flip="lr" aria-label="Switch left and right">L/R</button>` : neg ? `<button type="button" data-flip="neg" aria-label="Switch plus and minus">+/−</button>` : ''}</span>`;
+}
+function wireFlip(root) {
+  root.querySelectorAll('[data-flip]').forEach(b => b.addEventListener('click', e => {
+    e.preventDefault(); const i = b.parentElement.querySelector('input'), t = i.value.trim();
+    if (b.dataset.flip === 'neg') i.value = /^[-−–]/.test(t) ? t.slice(1) : '-' + t;
+    else { const n = t.replace(/[LR+\-−–\s]/gi, ''), left = /L/i.test(t) || /^[-−–]/.test(t); i.value = n + (left ? 'R' : 'L'); }
+    i.dispatchEvent(new Event('input', { bubbles: true })); if (!/\d/.test(i.value)) i.focus();
+  }));
 }
 function drawRx() {
   const card = $('#rxCard'); if (!card) return;
@@ -1519,11 +1541,16 @@ function drawRx() {
   if (!rxPending.length) { card.innerHTML = ''; return; }
   // only what needs a decision up front (the club and the numbers marked check or empty); the ones that read well are folded
   const field = (r, [k, label, unit]) => { const v = r.vals[k], miss = !Number.isFinite(v), check = !miss && !r.sure[k];
-    return `<label class="f${miss || check ? ' rxwarn' : ''}"><span>${esc(label)}${miss ? ' <span class="tag bad">empty</span>' : check ? ' <span class="tag warn">check</span>' : ''}</span><input data-k="${k}" inputmode="decimal" value="${esc(rxShow(k, v))}" placeholder="${unit === 'dist' ? '' : esc(unit)}"></label>`; };
+    return `<label class="f${miss || check ? ' rxwarn' : ''}"><span>${esc(label)}${miss ? ' <span class="tag bad">empty</span>' : check ? ' <span class="tag warn">check</span>' : ''}</span>${rxInput(k, v, unit)}</label>`; };
   const unsure = (r, k) => !Number.isFinite(r.vals[k]) || !r.sure[k];
+  // Claude has the picture: nothing to do, unless the owner wants to
+  if (claudeOn() && rxPending.every(r => r.asked) && !drawRx.open) {
+    card.innerHTML = `<h3>${rxPending.length === 1 ? 'Claude is reading 1 photo' : `Claude is reading ${rxPending.length} photos`}</h3><p class="muted small">This phone couldn't read enough of the numbers. They go to Practice by themselves; you don't have to do anything.</p><button class="btn small ghost" id="rxOpen">Fill in myself</button>`;
+    $('#rxOpen').addEventListener('click', () => { drawRx.open = true; drawRx(); });
+    return;
+  }
   card.innerHTML = `<h3>Check ${rxPending.length === 1 ? 'this shot' : `these ${rxPending.length} shots`}</h3>
     <p class="muted small">Read from the RangeX screen. Compare the marked numbers with the picture, then save to Practice.</p>
-    ${rxPending.some(r => r.asked) && claudeOn() ? '<p class="do"><b>Claude is checking these</b> <span>You can leave them: they go to Practice by themselves once the numbers are read from the picture. Or fill them in yourself below.</span></p>' : ''}
     ${rxPending.map((r, i) => { const bad = RX_ROWS.filter(([k]) => unsure(r, k)), ok = RX_ROWS.filter(([k]) => !unsure(r, k));
       return `<div class="rxshot" data-i="${i}">
       <p><b>${esc(r.name)}</b> <span class="muted small">${esc(new Date(r.date).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></p>
@@ -1534,6 +1561,7 @@ function drawRx() {
       <p class="small" data-out></p></div>`; }).join('')}
     <details class="rxok"><summary>Screen units</summary><label class="f">Distances on the RangeX screen are in<select id="rxUnit"><option value="m">metres</option><option value="yd">yards</option></select></label></details>
     ${rxPending.length > 1 ? '<div class="row"><button class="btn primary" id="rxAll">Save all shots</button></div>' : ''}`;
+  wireFlip(card);
   $('#rxUnit').value = settings.rxMetres === false ? 'yd' : 'm';
   $('#rxUnit').addEventListener('change', e => { settings.rxMetres = e.target.value === 'm'; saveKV('settings', settings); });
   const collect = el => {
@@ -1706,7 +1734,7 @@ async function driveAnalyse(chosen) {
   if (made > 1) toast(`${made} sessions saved, one per club`);
 }
 
-let practiceView = { last: 5, club: null };
+let practiceView = { mode: 'day', last: 5, club: null };
 function renderPractice(fromSync) {
   // opening the tab syncs quietly when sync is set up and the last sync is over 10 minutes old
   if (!fromSync && syncCfg?.token && !(Date.now() - (syncCfg.tried || 0) < 600000)) syncNow().then(m => { if (location.hash === '#practice') { if (m.added || resultMsg(m.coach)) toast(syncMsg(m)); renderPractice(true); } });
@@ -1715,6 +1743,7 @@ function renderPractice(fromSync) {
     wireSync(() => renderPractice(true));
     return;
   }
+  if (practiceView.mode === 'day') return renderDays();
   const all = practiceReport(rangeSessions, settings.handed);
   const lastOpts = [[1, 'Last session'], [5, 'Last 5 sessions'], [0, 'All']].filter(([n]) => n === 0 || n === 1 || all.sessions > n);
   if (!lastOpts.some(([n]) => n === practiceView.last)) practiceView.last = all.sessions > 1 ? 0 : 1;
@@ -1736,6 +1765,7 @@ function renderPractice(fromSync) {
   view.innerHTML = `<h1>Practice</h1>
   <p class="muted"><span>${rep.total} shots from ${rep.sessions} session${rep.sessions === 1 ? '' : 's'}</span>${rep.lastDate ? ` · <span>Latest session</span> <span>${fmtDate(rep.lastDate)}</span>` : ''}<br><span class="small">Distances in ${metres() ? 'metres' : 'yards'}, speeds in mph.</span></p>
   ${syncLine()}
+  ${modeSeg()}
   ${lastOpts.length > 1 ? `<div class="seg" id="prLast" style="margin-bottom:12px">${lastOpts.map(([n, l]) => `<button data-n="${n}" class="${n === practiceView.last ? 'on' : ''}" aria-pressed="${n === practiceView.last}">${l}</button>`).join('')}</div>` : ''}
   <section class="card"><h3>Your clubs</h3>${charts.gapping(rep.clubs.map(x => ({ ...x, stats: { ...x.stats, carry: cvStat(x.stats.carry), total: cvStat(x.stats.total) } })))}
     <p class="muted small">Bar = average carry, whisker = ± one standard deviation, orange tick = total with roll.</p>
@@ -1768,9 +1798,77 @@ function renderPractice(fromSync) {
     ${(x => x ? `<div class="card"><h3>Smash by session</h3>${x}</div>` : '')(charts.sessionTrend(c.shots, 'smash', { label: 'Smash by session', band: T.smash ? T.smash[0] : null, digits: 2 }))}
   </section>
   <div class="row" style="gap:8px"><a class="btn small" href="#plan">See your overall verdict</a><a class="btn small" href="#data">Add practice shots</a></div>`;
+  wireMode();
   $('#prLast')?.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.last = +b.dataset.n; renderPractice(); });
   wireSync(() => renderPractice(true));
   $('#prClub').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.club = b.dataset.c; renderPractice(); });
+}
+
+// ---------------- Practice, day by day ----------------
+const modeSeg = () => `<div class="seg wide" id="prMode">${[['day', 'By day'], ['club', 'By club']].map(([m, l]) => `<button data-m="${m}" class="${m === practiceView.mode ? 'on' : ''}" aria-pressed="${m === practiceView.mode}">${l}</button>`).join('')}</div>`;
+const wireMode = () => $('#prMode')?.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; practiceView.mode = b.dataset.m; renderPractice(true); });
+const MARK = { strike: 'Strike', direction: 'Direction', distance: 'Distance control' };
+const DAY_WORD = { good: ['Strong day', 'ok'], ok: ['Mixed day', 'warn'], work: ['Tough day', 'bad'], '': ['Few shots', ''] };
+const dayName = d => new Date(d.key + 'T12:00').toLocaleDateString(i18n.locale(), { weekday: 'short', month: 'short', day: 'numeric' });
+const toCheck = d => d.shots.filter(s => !s.okd && (Object.keys(wayOff(s)).length || (s.missing?.length && !claudeOn()))).length;
+const marksHTML = d => `<div class="dmarks">${Object.entries(d.marks).filter(([, m]) => m.n).map(([k, m]) => `<div class="dm ${m.level}"><span>${MARK[k]}</span><i><b style="width:${Math.max(4, Math.round(m.pct * 100))}%"></b></i><em>${m.hit}/${m.n}</em></div>`).join('')}</div>`;
+function renderDays() {
+  const days = practiceDays(rangeSessions, settings.handed);
+  const card = d => { const n = toCheck(d), [w, t] = DAY_WORD[d.level];
+    return `<a class="card daycard" href="#day-${d.key}"><div class="dh"><h3>${esc(dayName(d))}</h3><span class="tag ${t}">${w}</span></div>
+      <p class="muted small"><span>${d.n} shot${d.n === 1 ? '' : 's'}</span> · <span>${esc(d.clubs.map(c => c.club).join(', '))}</span></p>${marksHTML(d)}
+      ${n ? `<p class="small"><span class="tag warn">${n === 1 ? '1 shot to check' : `${n} shots to check`}</span></p>` : ''}</a>`; };
+  view.innerHTML = `<h1>Practice</h1>${syncLine()}${modeSeg()}${days.map(card).join('')}
+  <div class="row"><a class="btn small" href="#data">Add practice shots</a></div>`;
+  wireSync(() => renderPractice(true)); wireMode();
+}
+function renderDay(key, open = null) {
+  const days = practiceDays(rangeSessions, settings.handed), i = days.findIndex(d => d.key === key), d = days[i];
+  if (!d) { location.hash = 'practice'; return; }
+  const [w, t] = DAY_WORD[d.level], k = metres() ? 0.9144 : 1, f = (v, n = 0) => Number.isFinite(v) ? v.toFixed(n) : '–';
+  const lr = v => !Number.isFinite(v) ? '–' : Math.abs(v) < 0.05 ? '0°' : `${Math.abs(v).toFixed(1)}°${v < 0 ? 'L' : 'R'}`;
+  const delta = (v, n, min, unit, up = true) => !Number.isFinite(v) || Math.abs(v) < min ? '' : ` <em class="dl ${(v > 0) === up ? 'up' : 'dn'}">${v > 0 ? '▲' : '▼'}${Math.abs(v).toFixed(n)}${unit}</em>`;
+  const pts = (list, cls, none) => list.length ? list.map(x => `<details><summary><span>${esc(x.title)}</span> <span class="tag">${esc(x.club)}</span></summary><p>${esc(unitsText(x.text))}</p>${x.drill ? drillHTML({ feel: x.feel, drill: unitsText(x.drill), check: unitsText(x.check) }) : ''}</details>`).join('') : `<p class="muted small">${none}</p>`;
+  const row = (s, j) => { const odd = s.okd ? {} : wayOff(s), n = Object.keys(odd).length, miss = !s.okd && s.missing?.length;
+    return `<div class="shotr${n ? ' odd' : ''}"><button data-shot="${j}" aria-expanded="${open === j}"><b>${esc(s.club || '?')}</b><span>${Number.isFinite(s.carry) ? `${dist(s.carry)} ${U()}` : Number.isFinite(s.total) ? `${dist(s.total)} ${U()} <small>total</small>` : '–'}</span><span>${f(s.smash, 2)}</span><span>${lr(s.launchDir)}</span><i>${s === d.best ? '★' : n ? '!' : miss ? '…' : ''}</i></button>
+      ${n ? `<p class="small bad">${Object.entries(odd).map(([q, why]) => `<b>${esc((RX_ROWS.find(x => x[0] === q) || [q, q])[1])}</b> <span>${esc(why)}</span>`).join(' ')}</p>` : ''}
+      ${open === j ? editor(s) : ''}</div>`; };
+  const editor = s => `<div class="shoted"><div class="rxgrid"><label class="f">Club<input data-club value="${esc(s.club || '')}" autocapitalize="off"></label>${RX_ROWS.filter(([q]) => q !== 'sideSpin').map(([q, label, unit]) => `<label class="f${s.missing?.includes(q) || wayOff(s)[q] ? ' rxwarn' : ''}"><span>${esc(label)}</span>${rxInput(q, unit === 'dist' && Number.isFinite(s[q]) ? s[q] * k : s[q], unit)}</label>`).join('')}</div>
+      <div class="row"><button class="btn primary" data-keep>Save</button>${Object.keys(wayOff(s)).length && !s.okd ? '<button class="btn small" data-okd>The numbers are right</button>' : ''}<button class="btn small ghost danger" data-del>Delete shot</button></div></div>`;
+  view.innerHTML = `<p><a class="back" href="#practice">← Practice</a></p>
+  <section class="card"><div class="dh"><h1>${esc(dayName(d))}</h1><span class="tag ${t}">${w}</span></div>
+    <p class="muted small"><span>${d.n} shot${d.n === 1 ? '' : 's'}</span> · <span>${esc(d.clubs.map(c => `${c.club} ×${c.n}`).join(', '))}</span></p>
+    ${marksHTML(d)}
+    ${d.top || d.low ? `<p class="dsay">${d.top ? `<span>Best part:</span> <b>${MARK[d.top]}</b>` : ''}${d.top && d.low ? ' · ' : ''}${d.low ? `<span>Needs work:</span> <b>${MARK[d.low]}</b>` : ''}</p>` : ''}
+    <details class="small"><summary>How this is counted</summary><p>Strike: smash factor at least near the target for that club. Direction: the ball started within 4° of the target line and the face was within 4° of the path. Distance control: carry within 7% of your middle shot with the same club, for clubs with three or more shots.</p></details>
+  </section>
+  <section class="card"><div class="gw"><div><h3 class="good">Went well</h3>${pts(d.good, 'good', 'Nothing at target level yet.')}</div><div><h3 class="bad">Work on</h3>${pts(d.work, 'bad', 'Nothing stands out. Keep it sharp.')}</div></div></section>
+  <section class="card"><h3>By club</h3><table class="bstab"><thead><tr><th>Club</th><th>Carry</th><th>Smash</th><th>Face to path</th></tr></thead><tbody>${d.clubs.map(c => { const v = d.versus[c.club] || {};
+    return `<tr><td><b>${esc(c.club)}</b> <small>×${c.n}</small></td><td class="num">${Number.isFinite(c.stats.carry.mean) ? `${dist(c.stats.carry.mean)} ${U()}` : '–'}${delta(v.carry * k, 0, 1, '').replace(/dl (up|dn)/, 'dl')}</td><td class="num">${f(c.stats.smash.mean, 2)}${delta(v.smash, 2, 0.015, '')}</td><td class="num">${lr(c.stats.faceToPath.mean)}${delta(v.curve, 1, 0.5, '°', false)}</td></tr>`; }).join('')}</tbody></table>
+    ${Object.keys(d.versus).length ? '<p class="muted small">Arrows: change from the last day you hit that club. Green is better, red is worse.</p>' : ''}</section>
+  ${(x => x ? `<section class="card"><h3>Face and path</h3>${x}<p class="muted small">On the dashed line the ball flies straight. The further from it, the more it curves.</p></section>` : '')(d.n >= 3 ? charts.facePath(d.shots.filter(s => !wayOff(s).faceToPath), { flip: settings.handed === 'left' ? -1 : 1 }) : '')}
+  <section class="card"><h3>Every shot</h3><p class="muted small">Tap a shot to see or change its numbers. ★ is the best strike and line of the day.</p>
+    <div class="shotr head"><span>Club</span><span>Carry</span><span>Smash</span><span>Start line</span><i></i></div>${d.shots.map(row).join('')}</section>
+  <div class="row daynav">${days[i + 1] ? `<a class="btn small" href="#day-${days[i + 1].key}">← ${esc(dayName(days[i + 1]))}</a>` : ''}${days[i - 1] ? `<a class="btn small" href="#day-${days[i - 1].key}">${esc(dayName(days[i - 1]))} →</a>` : ''}</div>`;
+  const again = o => { const y = scrollY; renderDay(key, o); scrollTo(0, y); };
+  view.querySelectorAll('[data-shot]').forEach(b => b.addEventListener('click', () => again(open === +b.dataset.shot ? null : +b.dataset.shot)));
+  const ed = view.querySelector('.shoted'), s = d.shots[open]; if (!ed || !s) return;
+  wireFlip(ed);
+  const store_ = async msg => { await saveKV('range', rangeSessions); toast(msg); if (practiceDays(rangeSessions).some(x => x.key === key)) again(null); else location.hash = 'practice'; };
+  ed.querySelector('[data-keep]').addEventListener('click', () => {
+    const bad = [...ed.querySelectorAll('[data-k]')].find(x => x.value.trim() && !Number.isFinite(rxRead(x.dataset.k, x.value)));
+    if (bad) { toast('That isn\'t a number: use 1.5L, 1.5R or -2.4'); bad.focus(); return; }
+    s.id ||= imp.shotId(s); // the shot keeps its name, so a later answer from Claude still finds it
+    const mine = new Set(s.edited || []);
+    ed.querySelectorAll('[data-k]').forEach(x => { const q = x.dataset.k, far = ['carry', 'total', 'height'].includes(q), was = far && Number.isFinite(s[q]) ? s[q] * k : s[q]; if (x.value.trim() === rxShow(q, was)) return;
+      const v = rxRead(q, x.value); if (Number.isFinite(v)) s[q] = far ? +(v / k).toFixed(1) : v; else delete s[q]; mine.add(q); });
+    const club = imp.normClub(ed.querySelector('[data-club]').value.trim()); if (club && club !== s.club) { s.club = club; s.clubBy = 'you'; }
+    s.edited = [...mine]; if (s.missing) { s.missing = s.missing.filter(q => !Number.isFinite(s[q])); if (!s.missing.length) delete s.missing; }
+    store_('Saved');
+  });
+  ed.querySelector('[data-okd]')?.addEventListener('click', () => { s.okd = 1; store_('Saved'); });
+  ed.querySelector('[data-del]').addEventListener('click', e => { const b = e.target; if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Tap again to delete'; return; }
+    rangeSessions = rangeSessions.map(r => ({ ...r, shots: r.shots.filter(x => x !== s) })).filter(r => r.shots.length); store_('Shot deleted'); });
 }
 
 // ---------------- Course (Arccos) ----------------

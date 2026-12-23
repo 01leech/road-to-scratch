@@ -3,6 +3,8 @@
 // Pure functions, no DOM. Shots are in yards and mph, right = positive (see js/imports.js).
 // Tested in test/practice.mjs.
 
+import { dayKey } from './imports.js';
+
 const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
 const sd = a => { if (a.length < 2) return NaN; const m = avg(a); return Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / (a.length - 1)); };
 const fin = Number.isFinite;
@@ -225,4 +227,69 @@ export function rangeVsCourse(clubs, courseClubs = []) {
     if (fin(course) && fin(c.stats.carry.mean)) out.push({ club: c.club, range: Math.round(c.stats.carry.mean), course: Math.round(course), diff: Math.round(c.stats.carry.mean - course) });
   }
   return out;
+}
+
+// ---------- numbers that can't be right ----------
+// The fields of a stored shot (yards, mph) that are way off, whatever the shot was like: physics, not taste, so a real
+// duff or shank is never flagged. Returns { key: reason }.
+export function wayOff(s) {
+  const out = {}, has = (...k) => k.every(x => fin(s[x])), kind = clubKind(s.club);
+  if (has('carry', 'total') && s.total < s.carry * 0.97) out.total = 'shorter than the carry';
+  // how far a ball with this speed and launch can fly: v² sin(2a) / g, more with lift at higher speed
+  const reach = has('ballSpeed', 'launch') && s.launch < 70 ? (v => [v * v * Math.sin(Math.max(0, s.launch) * Math.PI / 90) / 9.81 * 1.094, 1.4 + 1.2 * (v / 67) ** 2])(s.ballSpeed * 0.44704) : null;
+  if (reach && fin(s.carry)) {
+    const most = reach[0] * reach[1] + 9, least = reach[0] * 0.33 - 6;
+    if (s.carry > most) out[s.launch < 6 && !(has('total') && s.total < s.carry) ? 'launch' : 'carry'] = 'does not fit the ball speed and carry';
+    else if (s.carry < least && !(fin(s.total) && s.total < least * 1.6)) out.carry = 'far too short for the ball speed and launch';
+    else if (s.carry < least) out.ballSpeed = 'does not fit the distance';
+  }
+  if (!Object.keys(out).length && has('carry', 'total') && s.total > s.carry * 1.7 + 60) out.total = 'far longer than the carry';
+  if (has('smash', 'ballSpeed', 'clubSpeed') && s.clubSpeed > 0 && Math.abs(s.ballSpeed / s.clubSpeed - s.smash) > 0.05) out.smash = 'does not match ball speed and club speed';
+  else if (fin(s.smash) && s.smash > 1.58) out.smash = 'higher than any club can give';
+  if (has('faceToPath', 'face', 'path') && Math.abs(s.face - s.path - s.faceToPath) > 0.6) out.faceToPath = 'does not match face and path';
+  if (fin(s.spin) && s.carry > 20 && s.launch > 8 && s.spin < (kind === 'driver' || kind === 'wood' ? 300 : 700)) out.spin = 'too low for this shot';
+  if (fin(s.attack) && Math.abs(s.attack) > 15) out.attack = 'steeper than a golf swing';
+  return out;
+}
+
+// ---------- day by day ----------
+// One entry per practice day, newest first: how the day went on three things (strike, direction, distance control) as
+// shots out of shots, each club against the last day it was hit, the best shot, what went well and what to work on.
+const LEVEL = p => !fin(p) ? '' : p >= 0.7 ? 'good' : p >= 0.4 ? 'ok' : 'work';
+const DIR = 4; // degrees: start line and face-to-path within this = on line
+export function practiceDays(rangeSessions = [], handed = 'right') {
+  const by = new Map();
+  for (const r of rangeSessions) { const k = dayKey(r.date); if (!r.shots?.length) continue; if (!by.has(k)) by.set(k, { key: k, date: r.date, shots: [] }); const d = by.get(k); d.date = Math.max(d.date, r.date); for (const s of r.shots) d.shots.push(s); }
+  const days = [...by.values()].sort((a, b) => a.key < b.key ? -1 : 1), last = {};
+  for (const d of days) {
+    const clean = d.shots.map(s => { const odd = wayOff(s), c = { ...s, _of: s }; for (const k in odd) delete c[k]; return c; });
+    d.odd = d.shots.map(s => ({ shot: s, why: wayOff(s) })).filter(x => Object.keys(x.why).length);
+    const groups = {}; clean.forEach(s => (groups[s.club || 'Unknown'] ||= []).push(s));
+    d.clubs = Object.entries(groups).map(([club, shots]) => clubReport(club, shots, handed)).sort((a, b) => clubOrder(a.club) - clubOrder(b.club));
+    const mark = (list, ok) => ({ n: list.length, hit: list.filter(ok).length });
+    const T = s => TARGETS[clubKind(s.club)] || {};
+    const strike = mark(clean.filter(s => fin(s.smash) && T(s).smash), s => s.smash >= T(s).smash[1]);
+    const ftp = s => fin(s.faceToPath) ? s.faceToPath : fin(s.face) && fin(s.path) ? s.face - s.path : NaN;
+    const direction = mark(clean.filter(s => fin(s.launchDir) || fin(ftp(s))), s => !(Math.abs(s.launchDir) > DIR) && !(Math.abs(ftp(s)) > DIR));
+    const dist = Object.values(groups).map(g => g.filter(s => fin(s.carry))).filter(g => g.length >= 3).flatMap(g => { const m = median(g.map(s => s.carry)); return g.map(s => ({ s, ok: Math.abs(s.carry - m) <= Math.max(5, m * 0.07) })); });
+    const distance = mark(dist, x => x.ok);
+    d.marks = { strike, direction, distance };
+    for (const m of Object.values(d.marks)) { m.pct = m.n ? m.hit / m.n : NaN; m.level = LEVEL(m.pct); }
+    const rated = Object.entries(d.marks).filter(([, m]) => m.n >= 3), mean = rated.length ? avg(rated.map(([, m]) => m.pct)) : NaN;
+    d.level = LEVEL(mean); d.pct = mean;
+    const order = rated.slice().sort((a, b) => b[1].pct - a[1].pct);
+    d.top = order[0] && order[0][1].level !== 'work' ? order[0][0] : '';
+    d.low = order.length && order[order.length - 1][1].level !== 'good' && !(order.length > 1 && order[order.length - 1][1].pct === order[0][1].pct) && order[order.length - 1][0] !== d.top ? order[order.length - 1][0] : '';
+    // against the last day the same club was hit
+    d.versus = {};
+    for (const c of d.clubs) { const p = last[c.club]; if (p && c.club !== 'Unknown' && c.n >= 3 && p.rep.n >= 3) { const df = k => { const a = c.stats[k].mean, b = p.rep.stats[k].mean; return fin(a) && fin(b) ? a - b : NaN; };
+      d.versus[c.club] = { key: p.key, date: p.date, carry: df('carry'), smash: df('smash'), curve: fin(c.stats.faceToPath.mean) && fin(p.rep.stats.faceToPath.mean) ? Math.abs(c.stats.faceToPath.mean) - Math.abs(p.rep.stats.faceToPath.mean) : NaN }; }
+      last[c.club] = { key: d.key, date: d.date, rep: c }; }
+    // the best shot: strike against the target, less for curve and start line
+    const rank = clean.filter(s => fin(s.smash) && T(s).smash && fin(s.carry)).map(s => ({ s, v: Math.min(1.02, s.smash / T(s).smash[0]) - (Math.abs(ftp(s)) || 0) / 30 - (Math.abs(s.launchDir) || 0) / 30 })).sort((a, b) => b.v - a.v);
+    d.best = rank.length > 1 ? rank[0].s._of : null;
+    const seen = new Set(), many = d.clubs.some(c => c.n >= 2), flat = k => d.clubs.filter(c => c.n >= 2 || !many).flatMap(c => c[k].map(x => ({ ...x, club: c.club, n: c.n }))).sort((a, b) => k === 'work' ? b.score - a.score : b.n - a.n).filter(x => !seen.has(k + x.key) && seen.add(k + x.key));
+    d.good = flat('good').slice(0, 3); d.work = flat('work').slice(0, 3); d.n = d.shots.length;
+  }
+  return days.reverse();
 }

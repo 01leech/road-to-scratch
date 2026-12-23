@@ -324,3 +324,7 @@ The app looks for a ball that leaves its spot at impact, listens for the strike,
 - A ball hidden from the camera (behind a foot, very small in the picture, white on a white mat) can't be followed. Without sound either, only the order and the speed of the swings are left: the last of two or three is taken as the shot.
 - The video must run until about half a second after impact.
 - A practice swing filmed on its own, with no other swing to compare, counts unless the picture proves otherwise; the report then asks.
+
+## RangeX numbers from photos
+
+Measured on the owner's 9 real photos of the bay screen (14 numbers each; the coach's reading of the same pictures as truth). The text reader had 11 of 126 numbers wrong or missing: a dropped first digit (389 for 3389, 1.1 for 41.1), a lost minus, a digit under a reflected shoe. The panel reader (`js/panelread.js`): 126 of 126, all marked sure. Copies of the photos made smaller, blurred, darker, noisier, turned, compressed or with glare also read correctly, except extremes (heavy motion blur, a distant screen that is also blurred), where most doubtful numbers are marked unsure. Of 1,820 numbers in those copies, 21 were wrong and 4 of the wrong ones were marked sure: three were off by 0.1 to 0.2, and one lost its first digit (389 for 3389), which `wayOff` catches. Nine photos from one bay and one phone is a small test: other lighting or a new RangeX layout is untested. The network never saw these photos in training.

@@ -109,6 +109,7 @@ export function applyShot(range, pending, r, refs, { club, uid, now } = {}) {
     const old = ses.shots.find(x => idOf(x) === refs.shotId);
     if (old.clubBy === 'you') { shot.club = old.club; shot.clubBy = 'you'; }
     if (old.link) shot.link = old.link;
+    if (old.edited) { shot.edited = old.edited; for (const k of old.edited) { if (Number.isFinite(old[k])) shot[k] = old[k]; else delete shot[k]; } } // what the owner typed stays
     const keys = ['carry', 'total', 'height', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'attack', 'spin', 'path', 'face', 'launchDir', 'faceToPath'];
     out.corrected = keys.filter(k => (Number.isFinite(old[k]) || Number.isFinite(shot[k])) && old[k] !== shot[k]).length + (old.club !== shot.club ? 1 : 0);
     const twice = nid !== refs.shotId && range.some(q => q.shots.some(x => x !== old && idOf(x) === nid)); // the same shot is already there from the analyst's log

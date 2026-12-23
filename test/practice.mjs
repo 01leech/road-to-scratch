@@ -1,5 +1,5 @@
 // Practice analysis (js/practice.js) and the game verdict (js/verdict.js). Run: node test/practice.mjs (exits 1 on any failure)
-import { clubKind, clubOrder, clubDataCheck, strikeSide, clubReport, practiceReport, gapping, rangeVsCourse } from '../js/practice.js';
+import { clubKind, clubOrder, clubDataCheck, strikeSide, clubReport, practiceReport, practiceDays, wayOff, gapping, rangeVsCourse } from '../js/practice.js';
 import { gameVerdict } from '../js/verdict.js';
 import { FAULTS } from '../js/coach.js';
 import * as charts from '../js/charts.js';
@@ -64,4 +64,21 @@ ok('charts render', [charts.dispersion(drv.map(s => ({ ...s, session: 0 }))), ch
 ok('chart labels escaped', !charts.gapping([{ ...P.clubs[1], club: '<b>x' }]).includes('<b>x'));
 ok('dispersion axis covers every shot', (() => { const s = charts.dispersion([{ carry: 150, side: 0 }, { carry: 181, side: 3 }]); const ys = [...s.matchAll(/<circle cx="[\d.]+" cy="([\d.-]+)"/g)].map(m => +m[1]); return ys.every(y => y >= 0 && y <= 300); })());
 
+// numbers that can't be right (wedge numbers like the owner's: misreads caught, real shots left alone)
+const W = { club: '56°', carry: 58, total: 70, ballSpeed: 55, clubSpeed: 55.4, smash: 0.99, launch: 41.1, spin: 2298, attack: -2.5, path: -2.3, face: -1.2, faceToPath: 1.1 };
+ok('a real wedge shot is fine', !Object.keys(wayOff(W)).length);
+ok('launch 1.1 for 41.1 caught', !!wayOff({ ...W, launch: 1.1 }).launch);
+ok('spin 389 for 3389 caught', !!wayOff({ ...W, spin: 389 }).spin);
+ok('carry 5.8 for 58 caught', !!wayOff({ ...W, carry: 5.8 }).carry);
+ok('club speed 65.4 for 55.4 caught', !!wayOff({ ...W, clubSpeed: 65.4 }).smash);
+ok('a topped driver, a shank, a chip and a tour drive are fine', [{ club: 'Driver', total: 16, ballSpeed: 83.3, clubSpeed: 66, smash: 1.26, launch: 0.8, spin: 2495 }, { club: '56°', carry: 4.6, total: 17, ballSpeed: 30.4, clubSpeed: 35.5, smash: 0.86, launch: 7.1, spin: 2153, path: 1.2, face: 34.1, faceToPath: 32.8 },
+  { club: '56°', carry: 16.5, total: 28.2, ballSpeed: 27.6, clubSpeed: 27.2, smash: 1.01, launch: 39.7, spin: 1605 }, { club: 'Driver', carry: 290, total: 310, ballSpeed: 172, clubSpeed: 116, smash: 1.48, launch: 10.5, spin: 2500 }].every(s => !Object.keys(wayOff(s)).length));
+// day by day
+const day = d => new Date(2026, 11, d, 12).getTime(), mk = o => Array.from({ length: 5 }, (_, i) => ({ ...W, carry: 58 + i, launchDir: 1, ...o }));
+const DD = practiceDays([{ date: day(10), shots: mk({ smash: 1.0 }) }, { date: day(12), name: 'a', shots: mk({ smash: 1.15, clubSpeed: 47.8 }) }, { date: day(12) + 3e6, name: 'b', shots: [{ ...W, launch: 1.1 }] }]);
+ok('days: newest first, one per date', DD.length === 2 && DD[0].key === '2026-12-12' && DD[0].n === 6);
+ok('days: strike counted against the target', DD[0].marks.strike.hit === 5 && DD[1].marks.strike.hit === 0 && DD[1].low === 'strike');
+ok('days: compared with the last day of that club', DD[0].versus['56°'].key === '2026-12-10' && DD[0].versus['56°'].smash > 0.1);
+ok('days: the odd number is listed and left out', DD[0].odd.length === 1 && DD[0].clubs[0].stats.launch.mean > 40);
+ok('days: a best shot, empty input safe', DD[0].best?.smash === 1.15 && practiceDays([]).length === 0);
 if (bad) { console.log(`\n${bad} failed`); process.exit(1); } else console.log('\nall passed');
