@@ -583,64 +583,56 @@ layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) i
 mat4x3 skin(){return aK>9.?mat4x3(1,0,0,0,1,0,0,0,1,0,0,0):bone(int(aI.x))*aW.x+bone(int(aI.y))*aW.y+bone(int(aI.z))*aW.z+bone(int(aI.w))*aW.w;}`;
 const VS = `#version 300 es
 precision highp float;${SKIN}
-uniform mat4 uVP,uL;out vec3 vP,vN,vR,vRn;out vec4 vS;flat out int vK;
-void main(){mat4x3 m=skin();vec3 p=m*vec4(aP,1.);vP=p;vN=mat3(m)*aN;vR=aP;vRn=aN;vK=int(aK+.5);vS=uL*vec4(p+normalize(vN)*.006,1.);gl_Position=uVP*vec4(p,1.);}`;
+uniform mat4 uVP,uL,uL2;out vec3 vP,vN,vR,vRn;out vec4 vS,vS2;flat out int vK;
+void main(){mat4x3 m=skin();vec3 p=m*vec4(aP,1.);vP=p;vN=mat3(m)*aN;vR=aP;vRn=aN;vK=int(aK+.5);vec4 q=vec4(p+normalize(vN)*.007,1.);vS=uL*q;vS2=uL2*q;gl_Position=uVP*vec4(p,1.);}`;
+// vK: 0 mannequin, 1 clothes, 2 shoes, 5 collar, 10 shaft, 11 grip, 12 club head, 13 ball, 20 floor (shadows only).
+// Lit like the backdrop (img/range-*.webp): a low warm sun behind the golfer, to the camera's right, and the open sky in front.
 const FS = `#version 300 es
 precision highp float;precision highp sampler2DShadow;
-in vec3 vP,vN,vR,vRn;in vec4 vS;flat in int vK;out vec4 o;uniform vec3 uEye,uShirt,uPants,uSkin,uCap;uniform sampler2DShadow uSh;uniform int uPass;uniform vec3 uElb,uShd;
+in vec3 vP,vN,vR,vRn;in vec4 vS,vS2;flat in int vK;out vec4 o;uniform vec3 uEye,uR,uF,uSun,uSky,uElb,uShd;uniform sampler2DShadow uSh,uSh2;
 float h(vec3 p){p=fract(p*.3183+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
 float ns(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z);}
-float folds(vec3 r){float a=ns(vec3(r.x*9.+ns(r*7.)*2.,r.y*22.,r.z*9.));float b=ns(vec3(r.x*16.,r.y*9.+r.x*10.,r.z*16.)+5.);return a*.6+b*.4;}
+// cloth: long soft drapes with sharper creases where it bunches
+float folds(vec3 r,float k){vec3 w=r+vec3(ns(r*6.),ns(r*6.+9.),ns(r*6.+4.))*.11;float a=ns(vec3(w.x*15.,w.y*3.6,w.z*15.)),b=1.-abs(2.*ns(vec3(w.x*11.+w.y*9.,w.y*11.+w.x*7.,w.z*11.-w.y*6.)+3.)-1.);return a*(1.-k*.5)+b*b*b*k*.62;}
 float line(float d,float w){return 1.-smoothstep(w*.6,w,abs(d));}
+// what a direction sees: sky, glowing horizon, grass
+vec3 env(vec3 d,float blur){float sun=max(0.,dot(d,uSun)),up=smoothstep(-.12-blur*.5,.12+blur*.5,d.y);
+ vec3 sky=mix(vec3(1.0,.70,.52),vec3(.50,.56,.80),smoothstep(0.,.75,d.y+blur*.2));sky+=vec3(1.5,.80,.36)*pow(sun,mix(9.,2.5,blur));return mix(vec3(.17,.17,.075),sky,up);}
+float lit(sampler2DShadow m,vec4 v,float rad){vec3 s=v.xyz/v.w*.5+.5;float a=0.,t=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5)*6.28;for(int i=0;i<12;i++){float r=sqrt((float(i)+.5)/12.)*rad,g=float(i)*2.4+t;a+=texture(m,vec3(s.xy+vec2(cos(g),sin(g))*r,s.z-.0014));}return a/12.;}
 void main(){
+ if(vK==20){float d=length(vP.xz-vec2(0.,.15)),a=.62*(1.-lit(uSh,vS,.005))*smoothstep(2.6,1.,d),b=.42*(1.-lit(uSh2,vS2,.022))*smoothstep(1.5,.6,d);o=vec4(.035,.045,.012,1.-(1.-a)*(1.-b));return;}
+ if((vK==2||vK==13)&&vP.y<.019){float g=ns(vec3(dot(vP,uR)*520.,1.,dot(vP,uF)*40.))*.7+ns(vec3(dot(vP,uR)*210.,4.,2.))*.5;if(vP.y<.004+.011*g)discard;} // blades of grass in front
  vec3 q=vec3(abs(vR.x),vR.yz),ad=uElb-uShd;float at=dot(q-uShd,ad)/dot(ad,ad);bool arm=q.x>.2&&vR.y>.0;
- vec3 c=uSkin;float gloss=.12,rough=22.,sss=.0;vec3 n=normalize(vN);float fold=0.;
- if(vK==1){
-  if(arm&&at>.70)discard;
-  float cr=length(vec2(q.x,(vR.z-.012)));if(dot(vR-vec3(0.,.637,.008),vec3(0.,.93,.36))>.002&&length(vec2(q.x,vR.z-.008))<.086)discard;
-  if(vR.y<-.757)discard;
-  if(arm||vR.y>.146){c=uShirt;fold=arm?.55:.75*(1.-smoothstep(.2,.5,vR.y))+.28;
-   if(arm)c*=1.-.32*line(at-.66,.008);
-   if(!arm&&vR.z>0.&&vR.y>.45){c*=1.-.28*line(vR.x-.014,.0022)-.28*line(vR.x+.014,.0022);
-     float b1=length(vec2(vR.x,vR.y-.50)),b2=length(vec2(vR.x,vR.y-.545));if(min(b1,b2)<.0052)c=mix(uShirt,vec3(1),.75);}
-   float sm=0.;}
-  else if(vR.y>.120){c=vec3(.075,.062,.055);gloss=.3;rough=30.;if(vR.z>0.&&q.x<.021){c=vec3(.62,.62,.6);gloss=.8;rough=50.;}}
-  else{c=uPants;fold=.35+.5*exp(-pow((vR.y+.33)/.09,2.))+.6*smoothstep(-.55,-.75,vR.y)+.4*exp(-pow((vR.y-.02)/.06,2.));
-   c*=1.-.25*line(q.x-.155+.35*max(0.,.08-vR.y)*step(-.1,vR.y),.0022)*step(-.05,vR.y)*step(0.,vR.z);
-   c*=1.+.10*line(q.x-.135-.08*(-vR.y),.006)*step(0.,vR.z)*step(vR.y,0.);}
- }else if(vK==5){c=mix(uShirt,vec3(1),.10);gloss=.06;fold=.0;}
- else if(vK==2){c=vec3(.93,.93,.91);gloss=.35;rough=40.;if(vR.y<-.812)c=vec3(.22,.24,.26);else if(vR.y<-.803)c=vec3(.75);
-   if(vR.z<.0&&vR.y>-.79)c=mix(c,uPants*1.2,.8);if(vR.z>.045&&vR.z<.125&&vRn.y>.45){float l=fract((vR.z)*62.);c*=1.-.35*smoothstep(.55,.7,l)*step(abs(q.x-.19),.026);}}
- else if(vK==3){if(vR.y<.838+(vR.z-.12)*.20&&vR.z<.115&&abs(vR.y-.84)>-1.&&vRn.y>-.9&&vR.y<.84&&!(vR.z>.07&&vRn.y>.75))discard;c=uCap;c*=1.-.12*line(vR.y-(.852+(vR.z-.12)*.20),.0015);gloss=.05;if(vR.y>.856){float a=atan(vR.x,vR.z-.03);c*=1.-.14*line(sin(a*3.),.03);} }
- else if(vK==4){vec2 e=vec2(q.x-.0295,vR.y-.8030);float r=length(e);c=vec3(.9,.88,.85);if(r<.0068)c=vec3(.23,.13,.07);if(r<.003)c=vec3(.02);gloss=.8;rough=90.;}
- else if(vK==0){
-  sss=1.;if(q.x<.2&&dot(vR-vec3(0.,.637,.008),vec3(0.,.93,.36))<-.006)discard;
-  float gl=dot(vR-vec3(0.5058,0.2439,0.2076),vec3(0.5033,-0.4813,0.7176));if(vR.x>.3&&gl>-.012){c=vec3(.95,.95,.93);sss=0.;fold=.15;gloss=.05;c*=1.-.25*line(gl+.006,.003);}            // glove on the lead hand
-  else if(vR.y>.74){
-   float back=smoothstep(.035,.005,vR.z);float side=q.x>.058?1.:0.;
-   float ear=smoothstep(.074,.079,q.x)*step(-.02,vR.z)*step(vR.z,.05);
-   float hair=max(back*smoothstep(.755,.775,vR.y+.35*max(0.,-.02-vR.z)*.0),side*step(.800,vR.y)*step(vR.z,.062))*(1.-ear);
-   c=mix(c,vec3(.055,.04,.032),hair);gloss=mix(gloss,.2,hair);sss=1.-hair;
-   if(vR.z>.1&&hair<.5){float br=smoothstep(.0045,.0025,abs(vR.y-.8235+.18*pow(max(0.,q.x-.034),1.)-.0))*step(.012,q.x)*step(q.x,.052);c=mix(c,vec3(.09,.06,.045),br*.8);
-     float lip=1.-smoothstep(.6,1.,length(vec2(q.x/.024,(vR.y-.7345)/.0075)));c=mix(c,uSkin*vec3(.86,.56,.52),lip*.75);
-     float stub=smoothstep(.77,.74,vR.y)*smoothstep(.08,.1,vR.z);c*=1.-.06*stub;}
-   c*=mix(vec3(1),vec3(1.05,.93,.9),smoothstep(.02,.0,length(vec2(q.x-.045,vR.y-.775)))*step(.09,vR.z)*.6);}
- }else if(vK==10){c=vec3(.62,.64,.67);gloss=1.;rough=70.;}else if(vK==11){c=vec3(.09);gloss=.1;}else if(vK==12){c=vec3(.33,.35,.38);gloss=1.;rough=60.;}else if(vK==13){c=vec3(.97);gloss=.3;}
- else if(vK==20){ // floor
- }
- if(!gl_FrontFacing&&(vK==1||vK==5||vK==3)){n=-n;c*=.45;}
- if(fold>0.){float e=.0035;vec3 r=vR;float f0=folds(r);vec3 g=vec3(folds(r+vec3(e,0,0))-f0,folds(r+vec3(0,e,0))-f0,folds(r+vec3(0,0,e))-f0)/e;g-=vRn*dot(g,vRn);n=normalize(n-g*.020*fold);}
- vec3 L=normalize(vec3(-.55,1.15,.75)),V=normalize(uEye-vP),H=normalize(L+V);
- vec3 s=vS.xyz/vS.w*.5+.5;float sh=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt(float(i)+.5)*.00075;sh+=texture(uSh,vec3(s.xy+vec2(cos(a),sin(a))*r,s.z-.0012));}sh/=16.;
- if(vK==20){float d=length(vP.xz-vec2(0.,.15));float a=.40*(1.-sh)*smoothstep(1.7,.7,d);float ct=0.;o=vec4(vec3(.10,.10,.07),a);return;}
- float nl=dot(n,L),dif=max(0.,nl);vec3 key=vec3(1.0,.955,.89)*2.25;
- vec3 wrap=vec3(smoothstep(-.35,1.,nl),smoothstep(-.18,1.,nl),smoothstep(-.12,1.,nl));
- vec3 lit=key*mix(vec3(dif),wrap,sss*.6)*mix(sh,1.,sss*.05);
- float up=n.y*.5+.5;vec3 amb=mix(vec3(.30,.27,.22),vec3(.58,.65,.76),up)*.82;
- vec3 fill=vec3(.30,.33,.38)*max(0.,dot(n,normalize(vec3(.8,.25,.35))))+vec3(.18)*max(0.,dot(n,normalize(vec3(-.9,.1,-.3))));
- c=pow(c,vec3(2.2));float fr=pow(1.-max(0.,dot(n,V)),4.);
- vec3 col=c*(lit/3.14159*2.0+amb+fill)+gloss*key*pow(max(0.,dot(n,H)),rough)*sh*.35+fr*vec3(.10,.12,.14)*(.4+gloss);
- col=col*(1.+col*.12)/(1.+col*.55);o=vec4(pow(col*1.12,vec3(1./2.2)),1.);
+ vec3 c=vec3(.86,.86,.87),n=normalize(vN);float gloss=1.,rough=.22,sheen=0.,fold=0.,kn=.3;
+ if(vK==1||vK==5){
+  gloss=.10;rough=.9;sheen=1.;c=vec3(.020,.021,.024);
+  if(vK==5)c*=1.35;
+  else{
+   if(arm&&at>.70)discard;if(vR.y<-.768)discard;
+   if(dot(vR-vec3(0.,.637,.008),vec3(0.,.93,.36))>.002&&length(vec2(q.x,vR.z-.008))<.086)discard;
+   if(arm||vR.y>.146){fold=arm?.8:.6*(1.-smoothstep(.25,.52,vR.y))+.32;kn=arm?.45:.35+.3*smoothstep(.30,.17,vR.y);
+    if(arm)c*=1.-.5*line(at-.665,.007);if(!arm&&vR.z>0.&&vR.y>.45)c*=1.-.5*line(vR.x-.014,.002)-.5*line(vR.x+.014,.002);
+    }
+   else if(vR.y>.118){c=vec3(.012);gloss=.5;rough=.35;sheen=0.;if(vR.z>0.&&q.x<.021){c=vec3(.55);gloss=1.4;rough=.25;}}
+   else{c=vec3(.017,.018,.021);fold=.55+.7*exp(-pow((vR.y+.31)/.10,2.))+1.*smoothstep(-.56,-.74,vR.y)+.5*exp(-pow((vR.y-.03)/.07,2.));kn=.25+.6*exp(-pow((vR.y+.31)/.10,2.))+.6*smoothstep(-.56,-.74,vR.y);
+    c*=1.-.45*line(q.x-.155+.35*max(0.,.08-vR.y),.002)*step(-.05,vR.y)*step(0.,vR.z);n=normalize(n);}
+  }
+ }else if(vK==2){c=vec3(.84,.84,.83);gloss=.55;rough=.42;float y=vR.y+.8306,e=.10*vR.z+.1955;
+   if(y<.021){c=vec3(.70);if(y<.006)c=vec3(.10);}else{c*=1.-.45*line(y-.0225,.0016);
+    if(vR.z>.045&&vR.z<.125&&abs(q.x-e)<.021){float l=fract(vR.z*60.);c*=1.-.5*smoothstep(.62,.72,l);} c*=1.-.35*line(vR.z-.135-.9*max(0.,y-.05)+.35*abs(q.x-e),.0016);c=mix(c,vec3(.05),line(vR.z-.075+(y-.05)*.9,.010)*step(.024,abs(q.x-e))*step(y,.068));if(vR.z<-.052+.0&&y>.04)c=vec3(.06);}
+ }else if(vK==0){
+  if(q.x<.2&&dot(vR-vec3(0.,.637,.008),vec3(0.,.93,.36))<-.006)discard;
+  float gl=dot(vR-vec3(.5058,.2439,.2076),vec3(.5033,-.4813,.7176));if(vR.x>.3&&gl<-.020&&gl>-.046){c=vec3(.016);gloss=.5;rough=.4;} // watch on the lead wrist
+ }else if(vK==10){c=vec3(.45,.46,.48);gloss=2.6;rough=.45;}else if(vK==11){c=vec3(.018);gloss=.25;rough=.6;}else if(vK==12){c=vec3(.30,.31,.33);gloss=4.;rough=.22;}else if(vK==13){c=vec3(.88);gloss=.8;rough=.3;}
+ if(!gl_FrontFacing&&(vK==1||vK==5)){n=-n;c*=.4;}
+ if(fold>0.){float e=.004;vec3 r=vR;float f0=folds(r,kn);vec3 g=vec3(folds(r+vec3(e,0,0),kn)-f0,folds(r+vec3(0,e,0),kn)-f0,folds(r+vec3(0,0,e),kn)-f0)/e;g-=vRn*dot(g,vRn);n=normalize(n-g*.030*fold);}
+ vec3 V=normalize(uEye-vP);float nv=max(.02,dot(n,V)),s1=lit(uSh,vS,.0022)*smoothstep(.02,.25,dot(normalize(vN),uSun)),s2=lit(uSh2,vS2,.022);if(vK==10||vK==12){s1=.6;s2=1.;}
+ float gnd=smoothstep(0.,.5,vP.y);
+ vec3 dif=env(n,1.)*mix(.6,1.,gnd)*.40*(.35+.65*s2)+vec3(.86,.84,.92)*pow(max(0.,dot(n,uSky)*.72+.28),1.4)*.66*s2+vec3(2.6,1.55,.85)*max(0.,dot(n,uSun))*s1;
+ vec3 r=reflect(-V,n);float fr=mix(.045,1.,pow(1.-nv,5.)*(1.-rough*.75));
+ vec3 spec=env(r,rough)*fr*(.35+.65*s2)+vec3(3.2,1.9,1.0)*pow(max(0.,dot(normalize(uSun+V),n)),mix(180.,8.,sqrt(rough)))*(.08+fr)*s1+vec3(.9,.92,1.)*pow(max(0.,dot(normalize(uSky+V),n)),mix(260.,8.,sqrt(rough)))*mix(.5,.04,rough)*s2;
+ vec3 col=c*dif+spec*gloss+sheen*(pow(1.-max(nv,dot(normalize(vN),V)),2.6)*env(n,1.)*.055+vec3(.010,.011,.014)*max(0.,dot(n,uSky))*s2);
+ col*=1.02;col=(col*(2.51*col+.03))/(col*(2.43*col+.59)+.14);o=vec4(pow(clamp(col,0.,1.),vec3(1./2.2)),1.);
 }`;
 const m4 = (a, b) => {
   const o = new Float32Array(16);
@@ -723,7 +715,7 @@ export function renderer(body) {
   try {
     const c = document.createElement('canvas');
     c.width = c.height = 4;
-    const gl = c.getContext('webgl2', { alpha: true, premultipliedAlpha: false, antialias: true, preserveDrawingBuffer: false });
+    const gl = c.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, preserveDrawingBuffer: false });
     if (!gl) throw new Error('no webgl2');
     const sh = (t, s) => {
       const x = gl.createShader(t);
@@ -781,35 +773,41 @@ export function renderer(body) {
         [0, 2, 1, 0, 3, 2],
         gl.STATIC_DRAW,
       );
-    const SZ = 1536,
-      tx = gl.createTexture(),
-      fb = gl.createFramebuffer();
-    gl.bindTexture(gl.TEXTURE_2D, tx);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SZ, SZ);
-    for (const [k, v] of [
-      [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
-      [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-      [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
-      [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
-      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
-      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
-    ])
-      gl.texParameteri(gl.TEXTURE_2D, k, v);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tx, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('no shadow buffer');
+    const SZ = 1024, shadow = [0, 1].map(() => {
+      const tx = gl.createTexture(), fb = gl.createFramebuffer();
+      gl.bindTexture(gl.TEXTURE_2D, tx);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SZ, SZ);
+      for (const [k, v] of [
+        [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+        [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
+        [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+      ]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tx, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('no shadow buffer');
+      return { tx, fb };
+    });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     let lost = false;
     c.addEventListener('webglcontextlost', e => {
       e.preventDefault();
       lost = true;
     });
-    const Lm = m4(ortho(1.5, 0.1, 8), view([-2.2, 5.4, 3.1], [0, 0.8, 0.1])),
-      hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+    // The lights stay with the camera, as the backdrop does: the sun behind the golfer to the right, the sky in front to the left.
+    const lightsFor = cam => cam.lights ??= (() => {
+      const { r, f } = cam.params, flat = norm([f[0], 0, f[2]]),
+        sun = norm(add(add(mul(r, 0.62), mul(flat, 0.78)), [0, 0.62, 0])),
+        sky = norm(add(add(mul(r, -0.42), mul(flat, -0.78)), [0, 1.0, 0])),
+        c = [0, 0.85, 0.15], M = d => m4(ortho(1.45, 0.1, 8), view(add(c, mul(d, 4)), c));
+      return { sun, sky, sunM: M(sun), skyM: M(sky) };
+    })();
     // Draw the golfer with joints B (metres) seen by cam (anim.js makeCam) into ctx at the device-pixel rect
-    // [dx, dy, dw, dh], which shows the diagram rect vb. opts: { shirt (hex colour), club (bool) }
+    // [dx, dy, dw, dh], which shows the diagram rect vb. opts: { club (bool), ball (its place in metres, or null) }
     const draw = (ctx, dx, dy, dw, dh, vb, cam, B, opts = {}) => {
       dw = Math.max(1, Math.round(dw));
       dh = Math.max(1, Math.round(dh));
@@ -817,22 +815,24 @@ export function renderer(body) {
         c.width = dw;
         c.height = dh;
       }
-      const { bones } = pose(body, B),
-        withClub = B.stick || (opts.club !== false && B.clubHead);
-      if (withClub) clubMesh.set(...clubShape(B), gl.DYNAMIC_DRAW);
+      const { bones } = pose(body, B), Lt = lightsFor(cam), ball = opts.ball,
+        withClub = B.stick || (opts.club !== false && B.clubHead), extra = withClub || ball;
+      if (extra) clubMesh.set(...clubShape(B, withClub, ball), gl.DYNAMIC_DRAW);
       gl.useProgram(p);
       gl.enable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       gl.depthMask(true);
       gl.uniform4fv(U.uB, bones);
-      gl.uniformMatrix4fv(U.uL, false, Lm);
+      gl.uniformMatrix4fv(U.uL, false, Lt.sunM);
+      gl.uniformMatrix4fv(U.uL2, false, Lt.skyM);
       gl.uniform1i(U.uSh, 0);
+      gl.uniform1i(U.uSh2, 1);
       gl.uniform3fv(U.uElb, body.joints.farmAL);
       gl.uniform3fv(U.uShd, body.joints.uarmAL);
-      gl.uniform3fv(U.uShirt, hex(opts.shirt || '#2E8A55'));
-      gl.uniform3fv(U.uPants, hex('#39414f'));
-      gl.uniform3fv(U.uSkin, hex('#d3a07c'));
-      gl.uniform3fv(U.uCap, hex('#f3f1ea'));
+      gl.uniform3fv(U.uSun, Lt.sun);
+      gl.uniform3fv(U.uSky, Lt.sky);
+      gl.uniform3fv(U.uR, cam.params.r);
+      gl.uniform3fv(U.uF, cam.params.f);
       gl.uniform3fv(U.uEye, cam.params.eye);
       const part = o => {
           gl.bindVertexArray(o.v);
@@ -840,16 +840,18 @@ export function renderer(body) {
         },
         body2 = () => {
           part(man);
-          if (withClub) part(clubMesh);
+          if (extra) part(clubMesh);
         };
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      for (const i of [0, 1]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
       gl.viewport(0, 0, SZ, SZ);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.uniformMatrix4fv(U.uVP, false, Lm);
-      body2();
+      for (const [i, M] of [Lt.sunM, Lt.skyM].entries()) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadow[i].fb);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.uniformMatrix4fv(U.uVP, false, M);
+        body2();
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.bindTexture(gl.TEXTURE_2D, tx);
+      for (const i of [0, 1]) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, shadow[i].tx); }
       gl.viewport(0, 0, dw, dh);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -876,7 +878,7 @@ export function renderer(body) {
   }
 }
 // Shaft, grip and an iron head facing where the hands turn it.
-function clubShape(B) {
+function clubShape(B, withClub = true, ball = null) {
   const P = [],
     N = [],
     K = [],
@@ -902,6 +904,12 @@ function clubShape(B) {
       F.push(o + i, o + j, o + m + j, o + i, o + m + j, o + m + i);
     }
   };
+  if (ball) {
+    const o = 0, m = 14, k = 9, r = 0.0225;
+    for (let i = 0; i <= k; i++) for (let j = 0; j < m; j++) { const a = (i / k) * Math.PI, t = (j / m) * 6.2832, n = [Math.sin(a) * Math.cos(t), Math.cos(a), Math.sin(a) * Math.sin(t)]; P.push(...add(ball, mul(n, r))); N.push(...n); K.push(13); }
+    for (let i = 0; i < k; i++) for (let j = 0; j < m; j++) { const a = o + i * m + j, b = o + i * m + ((j + 1) % m); F.push(a, b, b + m, a, b + m, a + m); }
+  }
+  if (!withClub) { const n = P.length / 3; return [P, N, new Uint8Array(n * 4), new Uint8Array(n * 4), K, F]; }
   if (B.stick) { // a club held against the body in a drill
     const [a, b] = B.stick, m = mix(a, b, 0.28);
     cyl(a, m, 0.0125, 0.0095, 11); cyl(m, b, 0.0062, 0.005, 10);

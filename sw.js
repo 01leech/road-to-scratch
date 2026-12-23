@@ -1,6 +1,6 @@
 // Offline support: cache the app shell and the pose model after the first visit.
-const CACHE = 'swing-lab-2026.12.23-a', MODELS = 'swing-lab-models';
-const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/analysis.js', 'js/coach.js', 'js/pose.js', 'js/store.js', 'js/imports.js', 'js/anim.js', 'js/i18n.js', 'js/shot.js', 'js/score.js', 'js/sync.js', 'js/drive.js', 'js/inbox.js', 'js/screenread.js', 'js/panelread.js', 'lib/rangex-digits.bin', 'js/simcoach.js', 'js/replay.js', 'js/practice.js', 'js/verdict.js', 'js/charts.js', 'js/human3d.js', 'models/golfer.bin', 'js/lang/ko.js', 'js/lang/zh.js',
+const CACHE = 'swing-lab-2026.12.23-b', MODELS = 'swing-lab-models';
+const CORE = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/analysis.js', 'js/coach.js', 'js/pose.js', 'js/store.js', 'js/imports.js', 'js/anim.js', 'js/i18n.js', 'js/shot.js', 'js/score.js', 'js/sync.js', 'js/drive.js', 'js/inbox.js', 'js/screenread.js', 'js/panelread.js', 'lib/rangex-digits.bin', 'js/simcoach.js', 'js/replay.js', 'js/practice.js', 'js/verdict.js', 'js/charts.js', 'js/human3d.js', 'models/golfer.bin', 'img/range-dtl.webp', 'img/range-fo.webp', 'js/lang/ko.js', 'js/lang/zh.js',
   'lib/vision_bundle.mjs', 'lib/wasm/vision_wasm_internal.js', 'lib/wasm/vision_wasm_internal.wasm',
   'models/pose_landmarker_full.task', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });

@@ -194,7 +194,20 @@ input,select,textarea{border-radius:14px}
 @media (max-width:520px){.rp-pane{border-radius:14px}.rp-chip b{font-size:17px}.rp-phases{order:5;width:100%}}
 .anim-stage{position:relative}
 .anim-stage svg{position:relative;z-index:1}
-.anim-gl{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.anim-gl,.anim-bg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.anim-stage.photo{background:#4a4a35;width:min(100%,56vh);margin:0 auto;overflow:hidden}
+.anim:has(.photo){background:#1d211c;border-color:transparent}
+.anim-stage.photo svg{max-height:none;height:100%}
+.anim-cap{position:absolute;z-index:2;inset:0;padding:12px 14px;color:#fff;pointer-events:none;text-shadow:0 1px 6px #000b}
+.anim-cap p{display:flex;align-items:center;gap:9px;margin:0 0 4px;font-size:21px;letter-spacing:-.01em}
+.anim-cap p i{font-style:normal;font-weight:800;font-size:16px;display:grid;place-items:center;width:29px;height:29px;border-radius:8px;background:#D2553F;text-shadow:none}.anim-cap p.fix i{background:#2E8A55}
+.anim-say{margin:0!important;padding:11px 12px 0;text-align:center;color:#fff;font-size:17px;font-weight:700;line-height:1.25}
+.photo .anim-props{filter:drop-shadow(0 3px 3px #0009)}
+.anim-cap .tagl{position:absolute;top:9px;left:9px;font-size:13px;padding:3px 9px;border-radius:7px;background:#D2553F;text-shadow:none}.anim-cap .tagl.fix{left:calc(50% + 9px);background:#2E8A55}
+.anim-steps{display:flex;gap:6px;padding:10px 10px 2px}.anim-steps[hidden]{display:none}
+.anim-steps button{flex:1;min-width:0;min-height:44px;display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid #ffffff2e;border-radius:11px;background:none;color:#F1EDE4;font:inherit;font-size:14px;font-weight:700;padding:4px 6px;line-height:1.15;word-break:keep-all}
+.anim-steps i{font-style:normal;opacity:.75}.anim-steps .on{background:#F1EDE4;color:#1d211c;border-color:#F1EDE4}
+.anim:has(.photo) .anim-bar{border-top:0}.anim:has(.photo) .anim-bar .muted{color:#CFC9BB}
 /* practice + my game */
 .pchart{width:100%;height:auto;display:block;margin:6px 0;overflow:visible}
 .pc-t{font-size:10px;fill:var(--muted)}.pc-l{font-size:12px;font-weight:700;fill:var(--ink)}

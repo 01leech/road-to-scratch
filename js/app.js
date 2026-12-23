@@ -17,7 +17,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.23-a';
+export const VERSION = '2026.12.23-b';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -1885,7 +1885,7 @@ function courseHTML() {
     <div id="pasteBox" hidden><p></p><textarea id="pasteText" rows="6" style="width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)" placeholder="Driver, 245, 265&#10;7i, 155, 165"></textarea><button class="btn small primary" id="pasteGo">Import</button></div></section>`,
   backup: `<section class="card"><h3>Backup</h3><p class="muted small">Everything stays on this device. Back it up or move it to another device with a file.</p>
     <div class="row"><button class="btn small" id="exp">Export backup</button><label class="btn small">Import backup<input type="file" id="imp" accept="application/json"></label><button class="btn small danger" id="wipe">Delete everything</button></div></section>
-  <p class="muted small">Golfer model: MakeHuman (CC0). Checked against recorded swings: The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.</p>` };
+  <p class="muted small">Golfer model: MakeHuman (CC0). Checked against recorded swings: The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.</p><p class="muted small">Range photo: Spruit Sunrise, Poly Haven (CC0).</p>` };
 }
 function wireCourse() {
 

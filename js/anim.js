@@ -9,7 +9,7 @@ const D2R = Math.PI / 180;
 const ease = s => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, s)))) / 2;
 const lerp = (a, b, t) => a + (b - a) * t;
 const bump = s => Math.sin(Math.PI * Math.min(1, Math.max(0, s)));
-const C = { fault: '#D2553F', fix: '#2E8A55', club: '#5B6067', clubHead: '#33373C', guide: '#D9A21B', prop: '#8C8478', ground: '#CFC4B0' };
+const C = { fault: '#D2553F', fix: '#2E8A55', club: '#5B6067', clubHead: '#33373C', guide: '#D9A21B', prop: '#A89F90', ground: '#CFC4B0' };
 
 // ---------------- timeline ----------------
 // A motion is a list of segments; each gives the swing state at s in [0,1].
@@ -348,24 +348,68 @@ function drawFigure(F, J, o, P) {
   if (o.split && J.head2) { const q = [lerp(J.hand[0], J.head2[0], 0.12), lerp(J.hand[1], J.head2[1], 0.12)]; set(F.splitHand, { cx: q[0], cy: q[1], r: 9, opacity: 1 }); }
 }
 
-// The smooth GPU golfer (human3d.js) under the SVG: the SVG keeps the guides, props, ball, labels and trail.
+// The mannequin (human3d.js) on a photo of a range at sunrise, under the SVG: the SVG keeps the guides and props.
 // Returns null when WebGL2 isn't there; the SVG figure is used then.
-function glLayer(stage, svg, vbFull, body) {
+const WIDE = { dtl: [101, 125, 528, 660], fo: [114, 130, 572, 715] }; // what img/range-<view>.webp shows, in diagram units
+const pics = {};
+const picture = view => pics[view] ??= new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => { delete pics[view]; ok(null); }; i.src = `img/range-${view}.webp`; });
+function glLayer(stage, svg, view, body) {
   const R = body && glRenderer(body); if (!R) return null;
-  const c = document.createElement('canvas'); c.className = 'anim-gl'; stage.insertBefore(c, svg);
-  const g2 = c.getContext('2d');
-  return {
-    begin() { // size to the stage, clear; returns the diagram-to-pixel mapping
-      const r = stage.getBoundingClientRect(), d = Math.min(1.5, window.devicePixelRatio || 1);
+  const [bg, c] = ['anim-bg', 'anim-gl'].map(k => { const x = document.createElement('canvas'); x.className = k; stage.insertBefore(x, svg); return x; });
+  stage.classList.add('photo');
+  const g2 = c.getContext('2d'); let photo = null, painted = '', sharp = 1, last = 0, pace = 16;
+  const lay = {
+    vb: null, panels: [], // the whole diagram, and each figure's part of it: [its own rect, its shift]
+    begin(t) { // t: the player's clock, seconds; size to the stage, clear; returns the diagram-to-pixel mapping
+      const r = stage.getBoundingClientRect(), gap = t * 1000 - last; last = t * 1000;
+      if (gap > 0 && gap < 250) { pace += (gap - pace) * 0.06; if (pace > 42 && sharp > 0.55) { sharp *= 0.8; pace = 16; } } // a phone that can't keep up gets fewer pixels, not a stutter
+      const d = Math.min(1.5, window.devicePixelRatio || 1) * sharp;
       const w = Math.max(1, Math.round(r.width * d)), h = Math.max(1, Math.round(r.height * d));
       if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } else g2.clearRect(0, 0, w, h);
-      const f = fitRect(r.width, r.height, vbFull); return { d, f };
+      const m = { d, now: t * 1000, f: fitRect(r.width, r.height, lay.vb) }; lay.backdrop(r, m.f);
+      return m;
     },
-    figure(m, ox, vb, cam, B, opts) { // vb: this figure's own diagram rect; ox: its shift inside the SVG
+    backdrop(r, f) { // painted once per size and layout
+      const d = Math.min(2, window.devicePixelRatio || 1), w = Math.round(r.width * d), h = Math.round(r.height * d), key = [w, h, lay.vb].join();
+      if (!photo || painted === key) return;
+      painted = key; bg.width = w; bg.height = h;
+      const g = bg.getContext('2d'), W = WIDE[view]; g.imageSmoothingQuality = 'high';
+      for (const [vb, ox] of lay.panels) {
+        const X = v => (f.x + (v + ox - lay.vb[0]) * f.s) * d, Y = v => (f.y + (v - lay.vb[1]) * f.s) * d;
+        g.save(); g.beginPath(); g.rect(X(vb[0]), Y(vb[1]), vb[2] * f.s * d, vb[3] * f.s * d); g.clip();
+        g.drawImage(photo, X(W[0]), Y(W[1]), W[2] * f.s * d, W[3] * f.s * d); g.restore();
+      }
+    },
+    figure(m, ox, vb, side, J, st, club) { // vb: this figure's own diagram rect; ox: its shift inside the SVG
       const { d, f } = m; if (R.lost) return;
-      R.draw(g2, (f.x + (vb[0] + ox - vbFull[0]) * f.s) * d, (f.y + (vb[1] - vbFull[1]) * f.s) * d, vb[2] * f.s * d, vb[3] * f.s * d, vb, cam, B, opts);
+      const X = x => (f.x + (x + ox - lay.vb[0]) * f.s) * d, Y = y => (f.y + (y - lay.vb[1]) * f.s) * d;
+      R.draw(g2, X(vb[0]), Y(vb[1]), vb[2] * f.s * d, vb[3] * f.s * d, vb, J.cam, J.B, { club, ball: ballAt(side, st) });
+      // motion blur: the club sweeps a fading fan between frames
+      const tr = side.sweep ??= [], now = m.now, fast = (st.ph === 'down' || st.ph === 'follow') && J.head2;
+      if (!fast || (tr[0] && Math.abs(now - tr[0].t) > 150)) tr.length = 0;
+      if (fast) {
+        tr.unshift({ t: now, h: J.hand, e: J.head2 }); tr.length = Math.min(tr.length, 4);
+        g2.save(); g2.beginPath(); g2.rect(X(vb[0]), Y(vb[1]), vb[2] * f.s * d, vb[3] * f.s * d); g2.clip();
+        for (let i = 1; i < tr.length; i++) {
+          const a = tr[i - 1], b = tr[i], q = (p, k) => [lerp(p.h[0], p.e[0], k), lerp(p.h[1], p.e[1], k)];
+          if (Math.hypot(a.e[0] - b.e[0], a.e[1] - b.e[1]) < 8) continue;
+          const gr = g2.createRadialGradient(X(a.h[0]), Y(a.h[1]), 0, X(a.h[0]), Y(a.h[1]), Math.hypot(a.e[0] - a.h[0], a.e[1] - a.h[1]) * f.s * d);
+          gr.addColorStop(0.2, 'rgba(235,235,240,0)'); gr.addColorStop(0.9, `rgba(235,235,240,${[0, 0.26, 0.15, 0.07][i]})`); gr.addColorStop(1, `rgba(255,255,255,${[0, 0.5, 0.28, 0.12][i]})`);
+          g2.fillStyle = gr; g2.beginPath(); [q(a, 0.1), q(a, 1), q(b, 1), q(b, 0.1)].forEach((p, k) => g2[k ? 'lineTo' : 'moveTo'](X(p[0]), Y(p[1]))); g2.fill();
+        }
+        g2.restore();
+      }
     },
   };
+  lay.ready = picture(view).then(i => { photo = i; painted = ''; });
+  return lay;
+}
+// The ball waits on the grass, leaves at impact and is back for the next swing.
+function ballAt(side, st) {
+  if (side.tmp.noClub) return null;
+  const b = side.G.ball, f = st.f || 0;
+  if (st.ph === 'follow' && !side.tmp.leadArmOnly) return f < 0.45 ? [b[0] + 16 * f, b[1] + 5 * f, b[2]] : null;
+  return st.ph === 'finish' || st.ph === 'return' || st.ph === 'follow' ? null : b;
 }
 function hideSvgBody(F) { for (const k in F.parts) F.parts[k].g.style.display = 'none'; F.shadow.style.display = 'none'; F.hidden = true; }
 
@@ -411,30 +455,30 @@ function drawProps(g, view, props = [], A) {
 }
 
 // ---------------- specs ----------------
-// Fault comparisons: P = the fault exaggerated just enough to see; guide = reference line; watch = caption.
+// Fault comparisons: say = the caption of the miss and of the fix; P = the fault exaggerated just enough to see; guide = reference line; watch = caption.
 const FAULT_ANIM = {
-  early_extension: { view: 'dtl', P: { ee: 1 }, guides: ['wallBehind'], watch: 'Watch the hips against the line: yours move toward the ball and you stand up; the fix keeps the backside on the line.' },
-  posture_loss_backswing: { view: 'dtl', P: { postureLoss: 1 }, guides: ['spineLine', 'headRing'], watch: 'Watch the spine line at the top: yours lifts off it; the fix keeps the same forward bend.' },
-  over_the_top: { view: 'dtl', P: { ott: 1 }, guides: ['plane'], trail: true, watch: 'Watch the hands on the way down: yours come out over the line toward the ball; the fix drops them under it.' },
-  stuck_inside: { view: 'dtl', P: { stuck: 1 }, guides: ['plane'], trail: true, watch: 'Watch the hands on the way down: yours drop far behind you; the fix comes down in front of the chest.' },
-  tempo_quick: { view: 'dtl', P: {}, tempo: [0.5, 0.3], watch: 'Same downswing speed, different backswing: about 3 beats back to 1 down. Yours rushes the backswing.' },
-  tempo_slow: { view: 'dtl', P: {}, tempo: [1.5, 0.3], watch: 'About 3 beats back to 1 down. Yours takes too long going back and loses rhythm.' },
-  tempo_inconsistent: { view: 'dtl', P: {}, tempo: [0.6, 0.3], tempoAlt: [1.3, 0.3], watch: 'The fix repeats the same 3:1 rhythm every swing; yours changes from swing to swing.' },
-  setup_upright: { view: 'dtl', P: { upright: 1 }, guides: ['spineLine'], static: true, watch: 'At address: bend forward from the hips until the arms hang straight down from the shoulders.' },
-  setup_hunched: { view: 'dtl', P: { hunched: 1 }, guides: ['spineLine'], static: true, watch: 'At address: a straight back from tailbone to head, not a rounded upper back.' },
-  head_dip: { view: 'dtl', P: { headDip: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours drops toward the ground on the way down.' },
-  head_rise: { view: 'dtl', P: { headRise: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours lifts before impact.' },
-  head_toward_ball: { view: 'dtl', P: { headToward: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours moves toward the ball in the downswing.' },
-  trail_knee_straightens: { view: 'dtl', P: { knee: 1 }, guides: [], watch: 'Watch the trail (back) knee: yours straightens going back; the fix keeps its flex to the top.' },
-  hip_sway: { view: 'fo', P: { sway: 1 }, guides: ['trailHip'], watch: 'Watch the trail hip against the line: yours slides past it; the fix turns in place.' },
-  head_sway: { view: 'fo', P: { headSway: 1 }, guides: ['headLine'], watch: 'Watch the head against the line: yours drifts away from the target going back.' },
-  reverse_pivot: { view: 'fo', P: { reversePivot: 1 }, guides: ['headLine'], watch: 'At the top: yours leans toward the target; the fix has the chest over the trail thigh.' },
-  hanging_back: { view: 'fo', P: { hangBack: 1 }, guides: ['leadHip', 'ballLine'], watch: 'Through impact: the fix moves the hips toward the target; yours stays back.' },
-  hip_slide: { view: 'fo', P: { hipSlide: 1 }, guides: ['leadHip'], watch: 'Watch the lead hip against the line: yours slides past it; the fix turns and posts up.' },
-  finish_on_back_foot: { view: 'fo', P: { finishBack: 1 }, guides: ['leadHip'], watch: 'In the finish: the fix is balanced on the lead foot with the trail toe down; yours falls back.' },
-  lead_arm_collapse: { view: 'fo', P: { leadArm: 1 }, guides: [], watch: 'Watch the lead (left) arm at the top: yours folds; the fix keeps it long.' },
-  reverse_tilt_impact: { view: 'fo', P: { reverseTilt: 1 }, guides: ['headLine'], watch: 'At impact: the fix has the trail shoulder lower and the head behind the ball; yours tilts toward the target.' },
-  limited_turn: { view: 'fo', P: {}, top: 105, fixTop: 150, guides: [], watch: 'Watch how far the hands go: yours stop short; the fix completes the turn.' },
+  early_extension: { say: ['Hips move toward the ball', 'Backside stays on the line'], view: 'dtl', P: { ee: 1 }, guides: ['wallBehind'], watch: 'Watch the hips against the line: yours move toward the ball and you stand up; the fix keeps the backside on the line.' },
+  posture_loss_backswing: { say: ['The chest lifts going back', 'Same forward bend to the top'], view: 'dtl', P: { postureLoss: 1 }, guides: ['spineLine', 'headRing'], watch: 'Watch the spine line at the top: yours lifts off it; the fix keeps the same forward bend.' },
+  over_the_top: { say: ['Hands come down over the line', 'Hands drop under the line'], view: 'dtl', P: { ott: 1 }, guides: ['plane'], trail: true, watch: 'Watch the hands on the way down: yours come out over the line toward the ball; the fix drops them under it.' },
+  stuck_inside: { say: ['Hands drop too far behind you', 'Hands stay in front of the chest'], view: 'dtl', P: { stuck: 1 }, guides: ['plane'], trail: true, watch: 'Watch the hands on the way down: yours drop far behind you; the fix comes down in front of the chest.' },
+  tempo_quick: { say: ['The backswing is rushed', '3 beats back, 1 beat down'], view: 'dtl', P: {}, tempo: [0.5, 0.3], watch: 'Same downswing speed, different backswing: about 3 beats back to 1 down. Yours rushes the backswing.' },
+  tempo_slow: { say: ['The backswing takes too long', '3 beats back, 1 beat down'], view: 'dtl', P: {}, tempo: [1.5, 0.3], watch: 'About 3 beats back to 1 down. Yours takes too long going back and loses rhythm.' },
+  tempo_inconsistent: { say: ['The rhythm changes every swing', 'The same 3 to 1 every swing'], view: 'dtl', P: {}, tempo: [0.6, 0.3], tempoAlt: [1.3, 0.3], watch: 'The fix repeats the same 3:1 rhythm every swing; yours changes from swing to swing.' },
+  setup_upright: { say: ['Standing too tall', 'Bend from the hips, arms hang'], view: 'dtl', P: { upright: 1 }, guides: ['spineLine'], static: true, watch: 'At address: bend forward from the hips until the arms hang straight down from the shoulders.' },
+  setup_hunched: { say: ['The upper back is rounded', 'Straight back, tailbone to head'], view: 'dtl', P: { hunched: 1 }, guides: ['spineLine'], static: true, watch: 'At address: a straight back from tailbone to head, not a rounded upper back.' },
+  head_dip: { say: ['The head drops going down', 'The head stays in the ring'], view: 'dtl', P: { headDip: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours drops toward the ground on the way down.' },
+  head_rise: { say: ['The head lifts before impact', 'The head stays in the ring'], view: 'dtl', P: { headRise: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours lifts before impact.' },
+  head_toward_ball: { say: ['The head moves toward the ball', 'The head stays in the ring'], view: 'dtl', P: { headToward: 1 }, guides: ['headRing'], watch: 'Watch the head in the ring: yours moves toward the ball in the downswing.' },
+  trail_knee_straightens: { say: ['The back knee straightens', 'The back knee stays flexed'], view: 'dtl', P: { knee: 1 }, guides: [], watch: 'Watch the trail (back) knee: yours straightens going back; the fix keeps its flex to the top.' },
+  hip_sway: { say: ['The back hip slides past the line', 'The hip turns in place'], view: 'fo', P: { sway: 1 }, guides: ['trailHip'], watch: 'Watch the trail hip against the line: yours slides past it; the fix turns in place.' },
+  head_sway: { say: ['The head drifts off the line', 'The head stays on the line'], view: 'fo', P: { headSway: 1 }, guides: ['headLine'], watch: 'Watch the head against the line: yours drifts away from the target going back.' },
+  reverse_pivot: { say: ['The chest leans to the target', 'The chest is over the back thigh'], view: 'fo', P: { reversePivot: 1 }, guides: ['headLine'], watch: 'At the top: yours leans toward the target; the fix has the chest over the trail thigh.' },
+  hanging_back: { say: ['Your weight stays back', 'The hips move to the target'], view: 'fo', P: { hangBack: 1 }, guides: ['leadHip', 'ballLine'], watch: 'Through impact: the fix moves the hips toward the target; yours stays back.' },
+  hip_slide: { say: ['Lead hip slides past the line', 'Lead hip turns back, out of the way'], view: 'fo', P: { hipSlide: 1 }, guides: ['leadHip'], watch: 'Watch the lead hip against the line: yours slides past it; the fix turns and posts up.' },
+  finish_on_back_foot: { say: ['You fall onto the back foot', 'Balanced on the lead foot'], view: 'fo', P: { finishBack: 1 }, guides: ['leadHip'], watch: 'In the finish: the fix is balanced on the lead foot with the trail toe down; yours falls back.' },
+  lead_arm_collapse: { say: ['The lead arm folds', 'The lead arm stays long'], view: 'fo', P: { leadArm: 1 }, guides: [], watch: 'Watch the lead (left) arm at the top: yours folds; the fix keeps it long.' },
+  reverse_tilt_impact: { say: ['You tilt toward the target', 'Head behind the ball'], view: 'fo', P: { reverseTilt: 1 }, guides: ['headLine'], watch: 'At impact: the fix has the trail shoulder lower and the head behind the ball; yours tilts toward the target.' },
+  limited_turn: { say: ['The turn stops short', 'The turn is complete'], view: 'fo', P: {}, top: 105, fixTop: 150, guides: [], watch: 'Watch how far the hands go: yours stop short; the fix completes the turn.' },
 };
 
 // Drills, by name: motion + props (+ a figure option). Drills that are stretches or checklists have no animation.
@@ -514,11 +558,11 @@ function player(root, build) {
 
 function buildScene(svg, view, ox, spec, P, color, label, G) {
   const g = el('g', { transform: `translate(${ox},0)` }, svg);
-  el('line', { x1: VB[view][0] - 40, y1: 752, x2: VB[view][0] + VB[view][2] + 40, y2: 752, stroke: C.ground, 'stroke-width': 4 }, g);
+  if (!G) el('line', { x1: VB[view][0] - 40, y1: 752, x2: VB[view][0] + VB[view][2] + 40, y2: 752, stroke: C.ground, 'stroke-width': 4 }, g);
   const A = pose(view, { ph: 'address', th: 0 }, P, spec, G), ball = A.ball;
-  drawProps(g, view, spec.props, A);
+  drawProps(el('g', { class: 'anim-props' }, g), view, spec.props, A);
   for (const k of spec.guides || []) drawGuides(g, view, k, A);
-  if (!spec.noClub) el('circle', { cx: ball[0], cy: ball[1], r: 8, fill: '#fff', stroke: '#B9AE9C', 'stroke-width': 1.5 }, g);
+  if (!G && !spec.noClub) el('circle', { cx: ball[0], cy: ball[1], r: 8, fill: '#fff', stroke: '#B9AE9C', 'stroke-width': 1.5 }, g);
   let spineClub = null;
   if (!G && (spec.props || []).includes('spineClub')) spineClub = el('line', { stroke: '#D9A21B', 'stroke-width': 6, 'stroke-linecap': 'round' }, g);
   const F = makeFigure(g, color, spec);
@@ -528,54 +572,90 @@ function buildScene(svg, view, ox, spec, P, color, label, G) {
 
 function frameFor(seg, t) { const T = total(seg); return stateAt(seg, ((t % T) + T) % T); }
 
+// A fault as a short story, one big golfer at a time: 1 the miss, 2 the fix, over and over. A tap stays on one of
+// them, or puts both side by side (the only layout without WebGL).
 function mountFault(root, id, body) {
   const spec = FAULT_ANIM[id]; if (!spec) return;
-  const view = spec.view, [x0, y0, w, h] = VB[view];
-  root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w * 2} ${h}" role="img" aria-label="Animation: your swing with this fault next to the corrected swing"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${spec.watch.replace(/[&<>]/g, '')}</span></div>`;
-  const svg = root.querySelector('svg');
-  el('rect', { x: x0 + w - 1, y: y0 + 20, width: 2, height: h - 40, fill: '#00000014' }, svg);
+  const view = spec.view, [x0, y0, w, h] = VB[view], bar = watch => `<div class="anim-bar"><button class="btn small anim-play" type="button"></button><span class="muted small">${watch.replace(/[&<>]/g, '')}</span></div>`;
+  root.innerHTML = `<div class="anim-stage"><svg role="img" aria-label="Animation: your swing with this fault, then the corrected swing"></svg></div>
+    <p class="anim-say" hidden></p><div class="anim-steps" role="group" hidden>${[['miss', '1', 'The miss'], ['fix', '2', 'The fix'], ['both', '', 'Side by side']].map(([k, n, t]) => `<button type="button" data-step="${k}" aria-pressed="false">${n ? `<i>${n}</i>` : ''}<span>${t}</span></button>`).join('')}</div>${bar(spec.watch)}`;
+  const stage = root.querySelector('.anim-stage'), svg = root.querySelector('svg'), steps = root.querySelector('.anim-steps'), say = root.querySelector('.anim-say');
   const segOf = (s, tmp) => timeline({ ...s, ...tmp, backT: tmp.tempo ? tmp.tempo[0] : undefined, downT: tmp.tempo ? tmp.tempo[1] : undefined, slow: spec.tempo ? 1.4 : 2.2 });
   const segFix = segOf(spec, { top: spec.fixTop, tempo: spec.tempo ? [0.9, 0.3] : null });
-  let segY = segOf(spec, { top: spec.top, tempo: spec.tempo });
-  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w * 2, h], body);
-  const mk = (P, color, label, ox, tmp, seg) => { const o = { ...spec, ...tmp }; return { ...buildScene(svg, view, ox, o, P, color, label, gl && golferFor(body, P, o, seg)), P, tmp: o }; };
-  const yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {}, segY);
-  const fix = mk({}, C.fix, 'The fix', w, spec.fixTop ? { top: spec.fixTop } : {}, segFix);
-  if (gl) { hideSvgBody(yours.F); hideSvgBody(fix.F); }
-  const segY2 = spec.tempoAlt ? segOf(spec, { top: spec.top, tempo: spec.tempoAlt }) : null;
-  // both sides loop on the longer timeline so they start together
+  const segY = segOf(spec, { top: spec.top, tempo: spec.tempo }), segY2 = spec.tempoAlt ? segOf(spec, { top: spec.top, tempo: spec.tempoAlt }) : null;
+  const stillSt = spec.static ? { ph: 'address', th: 0 } : null, gl = glLayer(stage, svg, view, body);
+  const cap = document.createElement('div'); cap.className = 'anim-cap'; stage.appendChild(cap);
+  let mode = gl ? 'story' : 'both', shown = null, yours, fix;
+  function layout() { // the SVG for one golfer or for two
+    const both = mode === 'both', one = WIDE[view], R0 = both ? [x0, y0, w, h] : one;
+    svg.replaceChildren(); shown = null; cap.innerHTML = '';
+    svg.setAttribute('viewBox', both ? `${x0} ${y0} ${w * 2} ${h}` : one.join(' ')); stage.style.aspectRatio = both ? `${w * 2} / ${h}` : `${one[2]} / ${one[3]}`;
+    if (gl) { gl.vb = both ? [x0, y0, w * 2, h] : one; gl.panels = both ? [[R0, 0], [R0, w]] : [[R0, 0]]; }
+    if (both) el('rect', { x: x0 + w - 1, y: gl ? y0 : y0 + 20, width: 2, height: gl ? h : h - 40, fill: gl ? '#ffffff66' : '#00000014' }, svg);
+    const mk = (P, color, label, ox, tmp, seg) => { const o = { ...spec, ...tmp }; return { ...buildScene(svg, view, ox, o, P, color, gl ? '' : label, gl && golferFor(body, P, o, seg)), P, tmp: o, ox, rect: R0 }; };
+    yours = mk(spec.P, C.fault, 'Yours', 0, spec.top ? { top: spec.top } : {}, segY);
+    fix = mk({}, C.fix, 'The fix', both ? w : 0, spec.fixTop ? { top: spec.fixTop } : {}, segFix);
+    if (gl) { hideSvgBody(yours.F); hideSvgBody(fix.F); }
+    if (both && gl) cap.innerHTML = '<b class="tagl miss">Yours</b><b class="tagl fix">The fix</b>';
+  }
+  function show(k) { // which step is on: its scene, caption and button
+    if (shown === k) return; shown = k;
+    steps.querySelectorAll('button').forEach(b => { const on = b.dataset.step === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    say.hidden = k === 'both' || !gl; if (k === 'both') return;
+    yours.g.style.display = k === 'miss' ? '' : 'none'; fix.g.style.display = k === 'fix' ? '' : 'none';
+    cap.innerHTML = `<p class="${k}"><i>${k === 'miss' ? 1 : 2}</i><b>${k === 'miss' ? 'The miss' : 'The fix'}</b></p>`; say.textContent = spec.say[k === 'miss' ? 0 : 1];
+  }
+  const one = (m, side, st) => {
+    const J = pose(view, st, side.P, side.tmp, side.G); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P);
+    if (m) gl.figure(m, side.ox, side.rect, side, J, st, !!J.head2);
+  };
+  // the parts of the story: [step, its motion]; a still setup is held for a while
+  const still = [{ dur: 3.5, at: () => stillSt }];
+  const story = stillSt ? [['miss', still], ['fix', still]] : [['miss', segY], ...(segY2 ? [['miss', segY2]] : []), ['fix', segFix], ...(segY2 ? [['fix', segFix]] : [])];
+  // side by side both loop on the longer timeline, so they start together
   const T = Math.max(total(segFix), total(segY), segY2 ? total(segY2) : 0) + 0.3;
-  const stillSt = spec.static ? { ph: 'address', th: 0 } : null;
+  layout();
   const p = {
     stillT: 0,
     render(t, still) {
       if (this.t0 === null || still) this.t0 = t;
-      const tt = (t - this.t0) % (segY2 ? 2 * T : T), alt = segY2 && tt >= T, lt = tt % T;
-      const sY = stillSt || stateAt(alt ? segY2 : segY, Math.min(lt, total(alt ? segY2 : segY) - 1e-3));
-      const sF = stillSt || stateAt(segFix, Math.min(lt, total(segFix) - 1e-3));
-      const m = gl && gl.begin();
-      for (const [side, st, ox, col] of [[yours, sY, 0, C.fault], [fix, sF, w, C.fix]]) {
-        const J = pose(view, st, side.P, side.tmp, side.G); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : 0; drawFigure(side.F, J, side.tmp, side.P);
-        if (m) gl.figure(m, ox, [x0, y0, w, h], J.cam, J.B, { shirt: col, club: !!J.head2 });
+      const m = gl && gl.begin(t);
+      if (mode === 'both') {
+        show('both');
+        const tt = (t - this.t0) % (segY2 ? 2 * T : T), sg = segY2 && tt >= T ? segY2 : segY, lt = tt % T;
+        if (lt < 0.05) { yours.F.pts = []; fix.F.pts = []; }
+        one(m, yours, stillSt || stateAt(sg, Math.min(lt, total(sg) - 1e-3))); one(m, fix, stillSt || stateAt(segFix, Math.min(lt, total(segFix) - 1e-3)));
+        return;
       }
-      if (lt < 0.05) { yours.F.pts = []; fix.F.pts = []; }
+      const list = mode === 'story' ? story : story.filter(x => x[0] === mode);
+      let lt = (t - this.t0) % list.reduce((a, x) => a + total(x[1]), 0), k = 0;
+      while (k < list.length - 1 && lt >= total(list[k][1])) lt -= total(list[k++][1]);
+      const [step, seg] = list[k], side = step === 'miss' ? yours : fix;
+      show(step); if (lt < 0.05) side.F.pts = [];
+      one(m, side, stateAt(seg, Math.min(lt, total(seg) - 1e-3)));
     },
   };
   player(root, () => p);
+  if (!gl) return;
+  steps.hidden = false;
+  const again = () => { if (p.paused) p.render(0, true); };
+  steps.addEventListener('click', e => { const b = e.target.closest('button'); if (!b || mode === b.dataset.step) return; mode = b.dataset.step; p.t0 = null; layout(); show(mode); again(); });
+  gl.ready.then(again);
 }
 
 function mountDrill(root, name, body) {
   const spec = DRILL_ANIM[name]; if (!spec) return;
-  const view = spec.view, [x0, y0, w, h] = VB[view];
-  root.innerHTML = `<div class="anim-stage"><svg viewBox="${x0} ${y0} ${w} ${h}" role="img" aria-label="Animation of the drill"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button>${spec.metronome ? '<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span class="muted small">${view === 'fo' ? 'Face on' : 'Down the line'}</span></div>`;
+  const view = spec.view, vb = WIDE[view];
+  root.innerHTML = `<div class="anim-stage"><svg viewBox="${WIDE[view].join(' ')}" role="img" aria-label="Animation of the drill"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button"></button>${spec.metronome ? '<span class="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}<span class="muted small">${view === 'fo' ? 'Face on' : 'Down the line'}</span></div>`;
   const svg = root.querySelector('svg');
   const seg = timeline(spec), T = total(seg);
-  const gl = glLayer(root.querySelector('.anim-stage'), svg, [x0, y0, w, h], body);
+  const stage = root.querySelector('.anim-stage'), gl = glLayer(stage, svg, view, body); stage.style.aspectRatio = `${vb[2]} / ${vb[3]}`;
+  if (gl) { gl.vb = vb; gl.panels = [[vb, 0]]; }
   const sc = buildScene(svg, view, 0, spec, {}, C.fix, '', gl && golferFor(body, {}, spec, seg));
-  if (gl) hideSvgBody(sc.F);
+  sc.tmp = spec; if (gl) hideSvgBody(sc.F);
   const beats = [...root.querySelectorAll('.beats i')];
   const backT = 0.9 * (spec.slow ?? 2.2), downT = 0.3 * (spec.slow ?? 2.2);
-  player(root, () => ({
+  const p = {
     stillT: 0,
     render(t, still) {
       if (this.t0 === null || still) this.t0 = t;
@@ -583,7 +663,7 @@ function mountDrill(root, name, body) {
       const J = pose(view, st, {}, spec, sc.G); J.inBack = st.ph === 'back' ? ease(st.b) : st.ph === 'top' ? 1 : st.ph === 'down' ? 1 - st.d : 0;
       drawFigure(sc.F, J, spec, {});
       if (gl) {
-        const m = gl.begin(); gl.figure(m, 0, [x0, y0, w, h], J.cam, J.B, { shirt: C.fix, club: !!J.head2 && !spec.noClub });
+        gl.figure(gl.begin(t), 0, vb, sc, J, st, !!J.head2 && !spec.noClub);
       }
       if (sc.spineClub) { const ang = (90 + (J.spine)) * D2R, dir = [Math.sin(J.spine * D2R), -Math.cos(J.spine * D2R)], base = [J.hip[0] - 34 * Math.cos(J.spine * D2R) - 10, J.hip[1] - 34 * Math.sin(J.spine * D2R) + 30]; L(sc.spineClub, base, [base[0] + dir[0] * 330, base[1] + dir[1] * 330]); void ang; }
       if (beats.length) { // 3 beats back, 1 down: light the beat in progress
@@ -592,7 +672,8 @@ function mountDrill(root, name, body) {
       }
       if (lt < 0.05) sc.F.pts = [];
     },
-  }));
+  };
+  player(root, () => p); gl && gl.ready.then(() => { if (p.paused) p.render(0, true); });
 }
 
 // The body file and WebGL, once. null = use the SVG figure.
@@ -615,8 +696,8 @@ export function mountAll(root) {
     n.setAttribute('data-mounted', '1');
     const v = n.getAttribute('data-anim'), i = v.indexOf(':'), fault = v.slice(0, i) === 'fault', spec = (fault ? FAULT_ANIM : DRILL_ANIM)[v.slice(i + 1)];
     if (!spec) { n.remove(); continue; }
-    const [x, y, w, h] = VB[spec.view]; // holds the space until the diagram is built
-    n.innerHTML = `<div class="anim-stage"><svg viewBox="${x} ${y} ${fault ? w * 2 : w} ${h}" aria-hidden="true"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button" disabled>…</button></div>`;
+    const vb = WIDE[spec.view]; // holds the space until the diagram is built
+    n.innerHTML = `<div class="anim-stage"><svg viewBox="${vb.join(' ')}" aria-hidden="true"></svg></div><div class="anim-bar"><button class="btn small anim-play" type="button" disabled>…</button></div>`;
     near ? near.observe(n) : build(n);
   }
 }

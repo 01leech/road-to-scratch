@@ -54,7 +54,7 @@ Everything can be exported as a JSON backup from the same tab.
 | `js/app.js` | Screens and storage glue |
 | `js/store.js` | IndexedDB storage on the device |
 | `lib/`, `models/` | MediaPipe Tasks Vision 1.2.3 (Apache-2.0) and pose models |
-| `js/anim.js`, `js/human3d.js`, `models/golfer.bin` | Coaching diagrams: a human body model (MakeHuman, CC0) checked against recorded swings |
+| `js/anim.js`, `js/human3d.js`, `models/golfer.bin` | Coaching diagrams: a mannequin made from a human body model (MakeHuman, CC0) on a range photo (Spruit Sunrise, Poly Haven, CC0) checked against recorded swings |
 | `test/known.mjs` | `node test/known.mjs` runs the analyzer on tracked swings whose truth is known |
 | `test/synthetic.mjs` | `node test/synthetic.mjs` runs the engine on simulated swings |
 
