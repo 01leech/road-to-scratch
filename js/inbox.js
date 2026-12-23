@@ -102,13 +102,14 @@ export function applyShot(range, pending, r, refs, { club, uid, now } = {}) {
   if (r.screen !== true) { if (wait) { out.pending = pending.filter(p => p !== wait); out.outcome = 'not a shot'; } return out; }
   const vals = Object.fromEntries(SHOT_KEYS.filter(k => Number.isFinite(r.values?.[k])).map(k => [k, r.values[k]]));
   const shot = { ...toShot(vals, { club: club || refs.club || 'Unknown', metres: r.unit !== 'yd' }), checked: 1 };
-  const nid = shotId(shot);
+  const nid = shotId(shot), pic = refs.pic || wait?.pic; if (typeof pic === 'string') shot.pic = pic; // the picture it was read from, on this phone
   if (refs.shotId) {
     const idOf = x => x.id || shotId(x), ses = range.find(q => q.shots.some(x => idOf(x) === refs.shotId));
     if (!ses) return { ...out, shot }; // removed, or the same shot from another video already corrected: only its reports change
     const old = ses.shots.find(x => idOf(x) === refs.shotId);
     if (old.clubBy === 'you') { shot.club = old.club; shot.clubBy = 'you'; }
     if (old.link) shot.link = old.link;
+    if (old.pic) shot.pic = old.pic;
     if (old.edited) { shot.edited = old.edited; for (const k of old.edited) { if (Number.isFinite(old[k])) shot[k] = old[k]; else delete shot[k]; } } // what the owner typed stays
     const keys = ['carry', 'total', 'height', 'ballSpeed', 'clubSpeed', 'smash', 'launch', 'attack', 'spin', 'path', 'face', 'launchDir', 'faceToPath'];
     out.corrected = keys.filter(k => (Number.isFinite(old[k]) || Number.isFinite(shot[k])) && old[k] !== shot[k]).length + (old.club !== shot.club ? 1 : 0);

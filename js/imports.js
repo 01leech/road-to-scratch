@@ -134,7 +134,8 @@ export function mergeRange(sessions, shots, { name = '', now = Date.now(), uid =
   for (const sh of shots) {
     const s = { ...sh }; s.id ||= shotId(s);
     const had = seen.get(s.id);
-    if (had) { // already stored: take a corrected club, otherwise skip
+    if (had) { // already stored: take a corrected club and a picture it lacks, otherwise skip
+      if (s.pic && !had.pic) had.pic = s.pic;
       if (s.club && s.club !== 'Unknown' && had.club !== s.club) { had.club = s.club; updated++; } else dupes++;
       continue;
     }

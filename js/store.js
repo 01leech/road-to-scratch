@@ -27,6 +27,7 @@ async function tx(store, mode, fn) {
 export const put = (store, val, key) => tx(store, 'readwrite', s => s.put(val, key));
 export const get = (store, key) => tx(store, 'readonly', s => s.get(key));
 export const del = (store, key) => tx(store, 'readwrite', s => s.delete(key));
+export const keys = store => tx(store, 'readonly', s => s.getAllKeys());
 export const all = store => tx(store, 'readonly', s => s.getAll());
 
 // Pack frames compactly: one Float32Array of 33*3 + 12 per frame, NaN for missing.

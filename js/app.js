@@ -17,7 +17,7 @@ import { simInsights } from './simcoach.js';
 import * as charts from './charts.js';
 
 // Bump together with CACHE in sw.js on every release: shown at the bottom of the screen.
-export const VERSION = '2026.12.23-c';
+export const VERSION = '2026.12.23-d';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -57,6 +57,9 @@ async function boot() {
     store.del('kv', 'claude').catch(() => {}); // an API key saved by an earlier version: no longer used, so not kept
     rxPending = (await store.get('kv', 'rxPending')) || [];
     missed = (await store.get('kv', 'missedPics')) || [];
+    let moved = false; for (const r of rxPending) if (/^data:/.test(r.pic || '')) { r.pic = await keepPic({ src: r.pic }); moved = true; } // up to 2026.12.23-c the picture sat in the list
+    if (moved) await saveKV('rxPending', rxPending);
+    prunePics().catch(() => {});
     const lr = await store.get('kv', 'lastRun');
     if (driveCfg && !driveCfg.unread) { // up to 2026.12.23-b a skipped photo counted as done; the last run still knows their names
       driveCfg.unread = Object.fromEntries((lr?.videos || []).filter(x => x.photo && !x.shot && !x.asked).map(x => [x.video, 1])); await saveKV('drive', driveCfg);
@@ -314,6 +317,27 @@ async function queueItem(kind, { body = null, ...meta }) {
   await saveOutbox();
   return o;
 }
+// The picture a shot was read from stays on this phone (kv `pic:<id>`; the shot carries the id), to compare the numbers with.
+const keepPic = async pic => { const id = uid(); await store.put('kv', pic, 'pic:' + id); return id; };
+async function prunePics() { // pictures whose shot is gone
+  const used = new Set([...rangeSessions.flatMap(r => r.shots), ...rxPending, ...outbox.map(o => o.refs || {})].map(x => x.pic).filter(Boolean));
+  for (const k of await store.keys('kv')) if (typeof k === 'string' && k.startsWith('pic:') && !used.has(k.slice(4))) await store.del('kv', k);
+}
+const picHTML = id => id ? `<div class="rxpicw" data-pic="${esc(id)}" hidden></div>` : '';
+// Fill in the pictures under root. The number being typed is outlined on the picture; a tap makes it bigger.
+async function showPics(root, inMetres = true) {
+  for (const el of root.querySelectorAll('[data-pic]')) {
+    const p = await store.get('kv', 'pic:' + el.dataset.pic).catch(() => null); if (!p?.src || !el.isConnected) continue;
+    el.innerHTML = `<button type="button" aria-label="Make the picture bigger or smaller"><img src="${esc(p.src)}" alt="The shot numbers on the RangeX screen"><i hidden></i></button>${inMetres ? '' : '<p class="muted small">The picture shows metres; the boxes show yards.</p>'}`;
+    el.hidden = false;
+    const b = el.firstElementChild, mark = b.querySelector('i');
+    b.addEventListener('mousedown', e => e.preventDefault()); // keep the keyboard open
+    b.addEventListener('click', () => el.classList.toggle('big'));
+    const show = t => { const at = p.at?.[t?.dataset?.k]; mark.hidden = !at; if (at) ['left', 'top', 'width', 'height'].forEach((q, i) => { mark.style[q] = at[i] * 100 + '%'; }); };
+    el.parentElement.addEventListener('focusin', e => { if (e.target.matches('input')) show(e.target); });
+    show(el.parentElement.contains(document.activeElement) ? document.activeElement : null);
+  }
+}
 const queueShot = (lg, { images, reading, refs, name }) => { lg.asked = true; return queueItem('shot', { refs, name, body: { text: `One RangeX shot screen (${name}). Read every number and the club off the picture.`, reading, images } }); };
 // The swings of a run: both camera angles of one RangeX video travel together.
 async function queueSwings(ids) {
@@ -558,6 +582,7 @@ async function analyseFiles(files, opts = {}) {
     let shotRec = null, refs = null;
     const metres = rx.metres ?? settings.rxMetres !== false;
     lg.day = imp.dayKey(when);
+    const pic = rx.pic ? await keepPic(rx.pic) : undefined;
     // Numbers that weren't clear, or can't be right, are left out rather than asked about (Claude fills them in from the
     // picture; the practice day lists what is missing). Only a shot without a club or a distance has to wait.
     const unsure = Object.keys(vals).filter(k => !rx.values[k].sure), all = screen.toShot(vals, { club: imp.normClub(shotClub), metres });
@@ -565,17 +590,18 @@ async function analyseFiles(files, opts = {}) {
     const gone = screen.FIELDS.map(f => f.key).filter(k => k !== 'sideSpin' && !Number.isFinite(clear[k]));
     if (shotClub && (Number.isFinite(clear.carry) || Number.isFinite(clear.total)) && (rx.exact || (!screen.checks(vals).size && !out.size))) {
       shotRec = screen.toShot(clear, { club: imp.normClub(shotClub), metres, date: imp.dayKey(when) });
+      if (pic) shotRec.pic = pic;
       if (gone.length && rx.exact) { shotRec.missing = gone; lg.missing = gone; }
       const m = imp.mergeRange(rangeSessions, [shotRec], { name: 'RangeX', uid });
       rangeSessions = m.sessions; await saveKV('range', rangeSessions); savedShots += m.added; lg.shot = m.added ? 'saved to Practice' : 'already in Practice';
       refs = { shotId: imp.shotId(shotRec) };
     } else {
       refs = { pendingId: uid() };
-      rxPending.push({ id: refs.pendingId, asked: !!images, name: file.name, date: when, club: shotClub, metres, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic: rx.pic });
+      rxPending.push({ id: refs.pendingId, asked: !!images, name: file.name, date: when, club: shotClub, metres, vals, sure: Object.fromEntries(Object.entries(rx.values).map(([k, x]) => [k, !!x.sure])), pic });
       await saveKV('rxPending', rxPending); readShots++; lg.shot = 'waiting on the review card';
     }
     if (images) await queueShot(lg, { images, name: file.name || 'photo', reading: { club: fromScreen || '', clubText: rx.clubTexts, unit: metres ? 'm' : 'yd', values: vals },
-      refs: { ...refs, club: shotClub, date: imp.dayKey(when), rxId: imp.shotId(shotRec || screen.toShot(vals, { club: shotClub, metres })) } });
+      refs: { ...refs, pic, club: shotClub, date: imp.dayKey(when), rxId: imp.shotId(shotRec || screen.toShot(vals, { club: shotClub, metres })) } });
     return { shotRec, shotClub, listClub, vals };
   }
   try {
@@ -605,7 +631,7 @@ async function analyseFiles(files, opts = {}) {
         if (rx) { lg.screen = rx.colours; lg.read = rx.tries; }
         if (rx?.none) { lg.kind = rx.colours?.yes ? 'screen' : 'not RangeX'; lg.rx = rx.colours?.yes ? 'shot panel not readable' : undefined;
           const when0 = files[ci].date || file.lastModified || Date.now();
-          if (rx.colours?.yes && images) { const when = when0; await queueShot(lg, { images, name: file.name || 'photo', reading: null, refs: { fresh: true, club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(when) } }); }
+          if (rx.colours?.yes && images) { const when = when0; await queueShot(lg, { images, name: file.name || 'photo', reading: null, refs: { fresh: true, pic: await keepPic({ src: 'data:image/jpeg;base64,' + copy }), club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(when) } }); }
           else if (!rx.colours?.yes) { missed = [...missed.filter(m => m.name !== file.name), { id: uid(), name: file.name || 'photo', at: when0, club: imp.normClub(rxClubGuess(club)), b64: copy }].slice(-40); await saveKV('missedPics', missed); }
           continue; }
         if (!rx) continue;
@@ -643,7 +669,7 @@ async function analyseFiles(files, opts = {}) {
         // golfer in the replay and judge a wrong swing, so stop here and say so
         if (!rx && sure) {
           lg.kind = 'screen'; closeVideo(v);
-          if (images) await queueShot(lg, { images, name: file.name || 'video', reading: null, refs: { fresh: true, club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(files[ci].date || file.lastModified || Date.now()) } });
+          if (images) await queueShot(lg, { images, name: file.name || 'video', reading: null, refs: { fresh: true, pic: await keepPic({ src: 'data:image/jpeg;base64,' + images[0].b64 }), club: imp.normClub(rxClubGuess(club)), date: imp.dayKey(files[ci].date || file.lastModified || Date.now()) } });
           continue;
         }
         if (rx) {
@@ -1560,7 +1586,7 @@ function drawMissed() {
   $('#missNo').addEventListener('click', clear);
   $('#missGo')?.addEventListener('click', async e => {
     e.target.disabled = true;
-    for (const m of missed) await queueShot({}, { images: [{ label: 'the shot screen', b64: m.b64 }], name: m.name, reading: null, refs: { fresh: true, club: m.club, date: imp.dayKey(m.at) } });
+    for (const m of missed) await queueShot({}, { images: [{ label: 'the shot screen', b64: m.b64 }], name: m.name, reading: null, refs: { fresh: true, pic: await keepPic({ src: 'data:image/jpeg;base64,' + m.b64 }), club: m.club, date: imp.dayKey(m.at) } });
     await clear(); toast('Sent to Claude. The shots appear in Practice once they are read.'); sendOutbox();
   });
 }
@@ -1584,14 +1610,14 @@ function drawRx() {
     ${rxPending.map((r, i) => { const bad = RX_ROWS.filter(([k]) => unsure(r, k)), ok = RX_ROWS.filter(([k]) => !unsure(r, k));
       return `<div class="rxshot" data-i="${i}">
       <p><b>${esc(r.name)}</b> <span class="muted small">${esc(new Date(r.date).toLocaleString(i18n.locale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span></p>
-      ${r.pic ? `<img class="rxpic" src="${esc(r.pic)}" alt="The shot numbers in the video">` : ''}
+      ${picHTML(r.pic)}
       <div class="rxgrid rxbig"><label class="f">Club<input data-club value="${esc(r.club)}" placeholder="56, 7i, Driver" autocapitalize="off"></label>${bad.map(x => field(r, x)).join('')}</div>
       ${ok.length ? `<details class="rxok"><summary>${ok.length} number${ok.length === 1 ? '' : 's'} read clearly</summary><div class="rxgrid">${ok.map(x => field(r, x)).join('')}</div></details>` : ''}
       <div class="row"><button class="btn primary" data-save>Save shot</button><button class="btn small ghost" data-drop>Discard</button></div>
       <p class="small" data-out></p></div>`; }).join('')}
     <details class="rxok"><summary>Screen units</summary><label class="f">Distances on the RangeX screen are in<select id="rxUnit"><option value="m">metres</option><option value="yd">yards</option></select></label></details>
     ${rxPending.length > 1 ? '<div class="row"><button class="btn primary" id="rxAll">Save all shots</button></div>' : ''}`;
-  wireFlip(card);
+  wireFlip(card); showPics(card);
   $('#rxUnit').value = settings.rxMetres === false ? 'yd' : 'm';
   $('#rxUnit').addEventListener('change', e => { settings.rxMetres = e.target.value === 'm'; saveKV('settings', settings); });
   const collect = el => {
@@ -1610,7 +1636,7 @@ function drawRx() {
       if (bad.size && el.dataset.ok !== '1') { el.dataset.ok = '1'; out.innerHTML = `<span class="bad">These don't add up: ${esc([...bad].map(k => RX_ROWS.find(x => x[0] === k)[1]).join(', '))}. Check them, or press save again to keep them as they are.</span>`; return false; }
       const nc = imp.normClub(club);
       if (/^\d{2}°$/.test(nc)) settings.rxWedge = club; else if (/H$/.test(nc)) settings.rxHybrid = club;
-      shots.push({ r, shot: screen.toShot(vals, { club: nc, metres: settings.rxMetres !== false, date: imp.dayKey(r.date) }) });
+      shots.push({ r, shot: { ...screen.toShot(vals, { club: nc, metres: settings.rxMetres !== false, date: imp.dayKey(r.date) }), ...(r.pic ? { pic: r.pic } : {}) } });
     }
     const m = imp.mergeRange(rangeSessions, shots.map(x => x.shot), { name: 'RangeX', uid });
     rangeSessions = m.sessions; await saveKV('range', rangeSessions); await saveKV('settings', settings);
@@ -1865,7 +1891,7 @@ function renderDay(key, open = null) {
     return `<div class="shotr${n ? ' odd' : ''}"><button data-shot="${j}" aria-expanded="${open === j}"><b>${esc(s.club || '?')}</b><span>${Number.isFinite(s.carry) ? `${dist(s.carry)} ${U()}` : Number.isFinite(s.total) ? `${dist(s.total)} ${U()} <small>total</small>` : '–'}</span><span>${f(s.smash, 2)}</span><span>${lr(s.launchDir)}</span><i>${s === d.best ? '★' : n ? '!' : miss ? '…' : ''}</i></button>
       ${n ? `<p class="small bad">${Object.entries(odd).map(([q, why]) => `<b>${esc((RX_ROWS.find(x => x[0] === q) || [q, q])[1])}</b> <span>${esc(why)}</span>`).join(' ')}</p>` : ''}
       ${open === j ? editor(s) : ''}</div>`; };
-  const editor = s => `<div class="shoted"><div class="rxgrid"><label class="f">Club<input data-club value="${esc(s.club || '')}" autocapitalize="off"></label>${RX_ROWS.filter(([q]) => q !== 'sideSpin').map(([q, label, unit]) => `<label class="f${s.missing?.includes(q) || wayOff(s)[q] ? ' rxwarn' : ''}"><span>${esc(label)}</span>${rxInput(q, unit === 'dist' && Number.isFinite(s[q]) ? s[q] * k : s[q], unit)}</label>`).join('')}</div>
+  const editor = s => `<div class="shoted">${s.pic ? picHTML(s.pic) : s.link ? '' : '<p class="muted small">No picture saved for this shot. Read its photo again to add one.</p>'}<div class="rxgrid"><label class="f">Club<input data-club value="${esc(s.club || '')}" autocapitalize="off"></label>${RX_ROWS.filter(([q]) => q !== 'sideSpin').map(([q, label, unit]) => `<label class="f${s.missing?.includes(q) || wayOff(s)[q] ? ' rxwarn' : ''}"><span>${esc(label)}</span>${rxInput(q, unit === 'dist' && Number.isFinite(s[q]) ? s[q] * k : s[q], unit)}</label>`).join('')}</div>
       <div class="row"><button class="btn primary" data-keep>Save</button>${Object.keys(wayOff(s)).length && !s.okd ? '<button class="btn small" data-okd>The numbers are right</button>' : ''}<button class="btn small ghost danger" data-del>Delete shot</button></div></div>`;
   view.innerHTML = `<p><a class="back" href="#practice">← Practice</a></p>
   <section class="card"><div class="dh"><h1>${esc(dayName(d))}</h1><span class="tag ${t}">${w}</span></div>
@@ -1885,7 +1911,7 @@ function renderDay(key, open = null) {
   const again = o => { const y = scrollY; renderDay(key, o); scrollTo(0, y); };
   view.querySelectorAll('[data-shot]').forEach(b => b.addEventListener('click', () => again(open === +b.dataset.shot ? null : +b.dataset.shot)));
   const ed = view.querySelector('.shoted'), s = d.shots[open]; if (!ed || !s) return;
-  wireFlip(ed);
+  wireFlip(ed); showPics(ed, metres() === (settings.rxMetres !== false) || metres());
   const store_ = async msg => { await saveKV('range', rangeSessions); toast(msg); if (practiceDays(rangeSessions).some(x => x.key === key)) again(null); else location.hash = 'practice'; };
   ed.querySelector('[data-keep]').addEventListener('click', () => {
     const bad = [...ed.querySelectorAll('[data-k]')].find(x => x.value.trim() && !Number.isFinite(rxRead(x.dataset.k, x.value)));

@@ -426,12 +426,14 @@ function panelBox(canvas, grid, m = 0) {
   const y0 = Math.max(0, Math.min(...ys) - grid.h * 1.5 - grid.rowStep * m), y1 = Math.min(canvas.height, Math.max(...ys) + grid.h * 6 + grid.rowStep * m);
   return [x0, y0, x1 - x0, y1 - y0].map(Math.round);
 }
-// The panel as a small picture, for the review card.
+// The panel as a small picture to compare the numbers with: { src, at: { key: [x, y, w, h] } }, at in fractions of the picture.
 function panelPicture(canvas, grid) {
-  const [x0, y0, bw, bh] = panelBox(canvas, grid), x1 = x0 + bw, y1 = y0 + bh;
-  const s = Math.min(1, 520 / (x1 - x0)), c = OffscreenCanvasOr((x1 - x0) * s, (y1 - y0) * s);
-  c.getContext('2d').drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.8);
+  const [x0, y0, bw, bh] = panelBox(canvas, grid);
+  const s = Math.min(1, 640 / bw), c = OffscreenCanvasOr(bw * s, bh * s);
+  c.getContext('2d').drawImage(canvas, x0, y0, bw, bh, 0, 0, c.width, c.height);
+  const a = grid.angle || 0, w = grid.colStep * 0.96, h = grid.rowStep * 0.94, down = grid.rowStep * 0.33, at = {};
+  for (const [k, p] of Object.entries(grid.cells)) at[k] = [(p.cx - Math.sin(a) * down - w / 2 - x0) / bw, (p.cy + Math.cos(a) * down - h / 2 - y0) / bh, w / bw, h / bh].map(v => +v.toFixed(3));
+  return { src: c.toDataURL('image/jpeg', 0.8), at };
 }
 
 // Read a whole video of the screen: a few frames, then the vote. Returns null when it isn't a RangeX shot screen.
