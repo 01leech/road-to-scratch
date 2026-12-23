@@ -339,3 +339,5 @@ textarea::placeholder{opacity:.45;font-style:italic}
 .shotr i{font-style:normal;font-weight:800;color:var(--ok);text-align:center}.shotr.odd i{color:var(--red)}.shotr p{margin:0 0 8px}.shoted{padding:6px 0 16px}
 .lrw{display:flex!important;gap:6px}.lrw input{flex:1;min-width:0;width:100%}.lrw button{flex:none;min-width:48px;min-height:44px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
 .daynav{justify-content:space-between}
+
+.mpics{display:flex;gap:8px;overflow-x:auto;margin:8px 0}.mpics img{height:110px;min-width:82px;object-fit:cover;border-radius:10px;flex:none}
